@@ -80,6 +80,19 @@ class MongoDbClient(Database):
             name="uniq_face_embedding",
         )
 
+        # Cover gallery filtering and its identity order, plus direct identity lookups.
+        self.embeddings.create_index(
+            [
+                ("model_name", self.ASCENDING),
+                ("detector_backend", self.ASCENDING),
+                ("aligned", self.ASCENDING),
+                ("l2_normalized", self.ASCENDING),
+                ("sequence", self.ASCENDING),
+            ],
+            name="ix_embeddings_criteria",
+        )
+        self.embeddings.create_index("sequence", name="ix_embeddings_sequence")
+
         # Unique constraint for embeddings_index
         self.embeddings_index.create_index(
             [
@@ -284,6 +297,65 @@ class MongoDbClient(Database):
             )
 
         return results
+
+    # criteria arguments are not required, because all embeddings are stored in a single collection
+    # pylint: disable=unused-argument
+    def fetch_embedding(
+        self,
+        identity_id: Union[str, int],
+        model_name: str = "VGG-Face",
+        detector_backend: str = "opencv",
+        aligned: bool = True,
+        l2_normalized: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Fetch a single embedding record with its vector from MongoDB. Criteria arguments are
+            ignored, because a single collection stores the embeddings of all criteria, and
+            the record itself carries the criteria that it was registered with.
+        Args:
+            identity_id (str or int): Integer sequence ID, or its string representation.
+            model_name (str): Name of the model. Ignored.
+            detector_backend (str): Name of the detector backend. Ignored.
+            aligned (bool): Whether the embeddings are aligned. Ignored.
+            l2_normalized (bool): Whether the embeddings are L2 normalized. Ignored.
+        Returns:
+            Optional[Dict[str, Any]]: Embedding record, or None if no record found for given id.
+        """
+        if isinstance(identity_id, str):
+            try:
+                identity_id = int(identity_id)
+            except ValueError:
+                return None
+            if not -(2**63) <= identity_id < 2**63:
+                return None
+
+        doc = self.embeddings.find_one(
+            {"sequence": identity_id},
+            {
+                "_id": 1,
+                "sequence": 1,
+                "img_name": 1,
+                "model_name": 1,
+                "detector_backend": 1,
+                "aligned": 1,
+                "l2_normalized": 1,
+                "embedding": 1,
+            },
+        )
+
+        if doc is None:
+            return None
+
+        return {
+            "_id": str(doc["_id"]),
+            "id": doc["sequence"],
+            "img_name": doc["img_name"],
+            "model_name": doc["model_name"],
+            "detector_backend": doc["detector_backend"],
+            "aligned": doc["aligned"],
+            "l2_normalized": doc["l2_normalized"],
+            "embedding": doc["embedding"],
+        }
 
     def search_by_id(
         self,

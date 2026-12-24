@@ -3,6 +3,7 @@ import traceback
 from typing import Optional, Union, Dict, Any, Tuple, List
 
 # 3rd party dependencies
+import numpy as np
 from numpy.typing import NDArray
 
 # project dependencies
@@ -13,6 +14,24 @@ logger = Logger()
 
 
 # pylint: disable=broad-except, too-many-positional-arguments
+
+
+def to_native(obj: Any) -> Any:
+    """
+    Recursively converts numpy types in a response into core python types
+    so that the response is json serializable regardless of the flask version.
+    """
+    if isinstance(obj, dict):
+        return {to_native(key): to_native(value) for key, value in obj.items()}
+    if isinstance(obj, list):
+        return [to_native(item) for item in obj]
+    if isinstance(obj, tuple):
+        return tuple(to_native(item) for item in obj)
+    if isinstance(obj, np.ndarray):
+        return to_native(obj.tolist())
+    if isinstance(obj, np.generic):
+        return obj.item()
+    return obj
 
 
 def represent(
@@ -36,7 +55,7 @@ def represent(
             max_faces=max_faces,
         )
         result["results"] = embedding_objs
-        return result, 200
+        return to_native(result), 200
     except Exception as err:
         tb_str = traceback.format_exc()
         logger.error(str(err))
@@ -65,7 +84,7 @@ def verify(
             enforce_detection=enforce_detection,
             anti_spoofing=anti_spoofing,
         )
-        return obj, 200
+        return to_native(obj), 200
     except Exception as err:
         tb_str = traceback.format_exc()
         logger.error(str(err))
@@ -93,7 +112,7 @@ def analyze(
             anti_spoofing=anti_spoofing,
         )
         result["results"] = demographies
-        return result, 200
+        return to_native(result), 200
     except Exception as err:
         tb_str = traceback.format_exc()
         logger.error(str(err))
@@ -149,23 +168,21 @@ def register(
     connection_details: str,
 ) -> Tuple[Dict[str, Any], int]:
     try:
-        return (
-            DeepFace.register(
-                img=img,
-                img_name=img_name,
-                model_name=model_name,
-                detector_backend=detector_backend,
-                enforce_detection=enforce_detection,
-                align=align,
-                l2_normalize=l2_normalize,
-                expand_percentage=expand_percentage,
-                normalization=normalization,
-                anti_spoofing=anti_spoofing,
-                database_type=database_type,
-                connection_details=connection_details,
-            ),
-            200,
+        obj = DeepFace.register(
+            img=img,
+            img_name=img_name,
+            model_name=model_name,
+            detector_backend=detector_backend,
+            enforce_detection=enforce_detection,
+            align=align,
+            l2_normalize=l2_normalize,
+            expand_percentage=expand_percentage,
+            normalization=normalization,
+            anti_spoofing=anti_spoofing,
+            database_type=database_type,
+            connection_details=connection_details,
         )
+        return to_native(obj), 200
     except Exception as err:
         tb_str = traceback.format_exc()
         logger.error(str(err))
@@ -192,7 +209,7 @@ def search(
 ) -> Tuple[Dict[str, Any], int]:
     try:
         result = {}
-        dfs = DeepFace.search(
+        results = DeepFace.search(
             img=img,
             model_name=model_name,
             detector_backend=detector_backend,
@@ -208,16 +225,56 @@ def search(
             database_type=database_type,
             connection_details=connection_details,
             search_method=search_method,
+            return_type="dict",
         )
 
-        result["results"] = [df.to_dict(orient="records") for df in dfs]
-        return result, 200
+        result["results"] = results
+        return to_native(result), 200
 
     except Exception as err:
         tb_str = traceback.format_exc()
         logger.error(str(err))
         logger.error(tb_str)
         return {"error": f"Exception while searching: {str(err)} - {tb_str}"}, 400
+
+
+def identify(
+    img: Union[str, NDArray[Any]],
+    identity_id: Union[str, int],
+    model_name: str,
+    detector_backend: str,
+    distance_metric: str,
+    enforce_detection: bool,
+    align: bool,
+    l2_normalize: bool,
+    expand_percentage: int,
+    normalization: str,
+    anti_spoofing: bool,
+    database_type: str,
+    connection_details: str,
+) -> Tuple[Dict[str, Any], int]:
+    try:
+        obj = DeepFace.identify(
+            img=img,
+            identity_id=identity_id,
+            model_name=model_name,
+            detector_backend=detector_backend,
+            distance_metric=distance_metric,
+            enforce_detection=enforce_detection,
+            align=align,
+            l2_normalize=l2_normalize,
+            expand_percentage=expand_percentage,
+            normalization=normalization,
+            anti_spoofing=anti_spoofing,
+            database_type=database_type,
+            connection_details=connection_details,
+        )
+        return to_native(obj), 200
+    except Exception as err:
+        tb_str = traceback.format_exc()
+        logger.error(str(err))
+        logger.error(tb_str)
+        return {"error": f"Exception while identifying: {str(err)} - {tb_str}"}, 400
 
 
 def build_index(

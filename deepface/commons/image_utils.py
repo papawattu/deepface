@@ -1,7 +1,7 @@
 # built-in dependencies
 import os
 import io
-from typing import Generator, IO, List, Union, Tuple, cast, Any
+from typing import TYPE_CHECKING, Generator, IO, List, Optional, Union, Tuple, cast, Any
 import hashlib
 import base64
 from pathlib import Path
@@ -11,15 +11,36 @@ import requests  # type: ignore[import-untyped]
 import numpy as np
 from numpy.typing import NDArray
 import cv2
-from PIL import Image
-from werkzeug.datastructures import FileStorage
 
 # project dependencies
 from deepface.modules.exceptions import ImgNotFound, DataTypeError
 
+# werkzeug comes with the api extra only, and it is required here for type hints only
+if TYPE_CHECKING:
+    from werkzeug.datastructures import FileStorage
+
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png"}
-PIL_EXTS = {"jpeg", "png"}
+IMAGE_FORMATS = {"jpeg", "png"}
+
+# file signatures (magic bytes) of the supported image formats
+JPEG_MAGIC = b"\xff\xd8\xff"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def detect_image_format(header: bytes) -> Optional[str]:
+    """
+    Detect image format from its content rather than its file extension
+    Args:
+        header (bytes): leading bytes of the image (at least 8 bytes)
+    Returns:
+        format (str): "jpeg" or "png", or None if it is not a supported image
+    """
+    if header.startswith(JPEG_MAGIC):
+        return "jpeg"
+    if header.startswith(PNG_MAGIC):
+        return "png"
+    return None
 
 
 def list_images(path: str) -> List[str]:
@@ -35,8 +56,8 @@ def list_images(path: str) -> List[str]:
         for file in f:
             if os.path.splitext(file)[1].lower() in IMAGE_EXTS:
                 exact_path = os.path.join(r, file)
-                with Image.open(exact_path) as img:  # lazy
-                    if img.format.lower() in PIL_EXTS:
+                with open(exact_path, "rb") as img_file:  # lazy: reads only the header
+                    if detect_image_format(img_file.read(8)) in IMAGE_FORMATS:
                         images.append(exact_path)
     return images
 
@@ -53,8 +74,8 @@ def yield_images(path: str) -> Generator[str, None, None]:
         for file in f:
             if os.path.splitext(file)[1].lower() in IMAGE_EXTS:
                 exact_path = os.path.join(r, file)
-                with Image.open(exact_path) as img:  # lazy
-                    if img.format.lower() in PIL_EXTS:
+                with open(exact_path, "rb") as img_file:  # lazy: reads only the header
+                    if detect_image_format(img_file.read(8)) in IMAGE_FORMATS:
                         yield exact_path
 
 
@@ -71,8 +92,8 @@ def find_image_hash(file_path: str) -> str:
 
     # some properties
     file_size = file_stats.st_size
-    creation_time = file_stats.st_ctime
-    modification_time = file_stats.st_mtime
+    creation_time = file_stats.st_ctime_ns
+    modification_time = file_stats.st_mtime_ns
 
     properties = f"{file_size}-{creation_time}-{modification_time}"
 
@@ -123,9 +144,10 @@ def load_image(
 
     # image must be a file on the system then
 
-    # image name must have english characters
+    # Read Unicode paths with Python: OpenCV's filename handling is platform-dependent.
     if not img.isascii():
-        raise ValueError(f"Input image must not have non-english characters - {img}")
+        with open(img, "rb") as img_file:
+            return load_image_from_io_object(img_file), img
 
     img_obj_bgr = cv2.imread(img)
     # img_obj_rgb = cv2.cvtColor(img_obj_bgr, cv2.COLOR_BGR2RGB)
@@ -177,18 +199,18 @@ def load_image_from_base64(uri: str) -> NDArray[Any]:
 
     # similar to find functionality, we are just considering these extensions
     # content type is safer option than file extension
-    with Image.open(io.BytesIO(decoded_bytes)) as img:
-        file_type = img.format.lower()
-        if file_type not in {"jpeg", "png"}:
-            raise DataTypeError(f"Input image can be jpg or png, but it is {file_type}")
+    file_type = detect_image_format(decoded_bytes[:8])
+    if file_type not in IMAGE_FORMATS:
+        raise DataTypeError("Input image can be jpg or png, but it is neither")
 
     nparr = np.frombuffer(decoded_bytes, np.uint8)
     img_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-    # img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
-    return cast(NDArray[Any], img_bgr)
+    if img_bgr is None:
+        raise ValueError("Failed to decode image")
+    return img_bgr
 
 
-def load_image_from_file_storage(file: FileStorage) -> NDArray[Any]:
+def load_image_from_file_storage(file: "FileStorage") -> NDArray[Any]:
     """
     Loads an image from a FileStorage object and decodes it into an OpenCV image.
     Args:
@@ -211,8 +233,8 @@ def load_image_from_web(url: str) -> NDArray[Any]:
     Returns:
         img (np.ndarray): equivalent to pre-loaded image from opencv (BGR format)
     """
-    response = requests.get(url, stream=True, timeout=60)
-    response.raise_for_status()
-    image_array = np.asarray(bytearray(response.raw.read()), dtype=np.uint8)
-    img = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
+    with requests.get(url, stream=True, timeout=60) as response:
+        response.raise_for_status()
+        image_array = np.asarray(bytearray(response.raw.read()), dtype=np.uint8)
+        img = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
     return cast(NDArray[Any], img)

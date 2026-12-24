@@ -1,7 +1,8 @@
 numpy==1.26.4
 pandas==2.2.2
 Pillow==10.4.0
-opencv-python-headless==4.10.0.84
+opencv-contrib-python-headless==4.10.0.84
+onnxruntime==1.19.2
 tensorflow==2.16.1
 tf-keras==2.16.0
 requests==2.32.3
@@ -11,7 +12,7 @@ Flask==3.0.3
 Werkzeug==3.0.3
 flask_cors==4.0.1
 mtcnn==1.0.0
-retina-face==0.0.18
+retina-face==0.0.19
 fire==0.6.0
 gunicorn==22.0.0
 lightphe==0.0.25
