@@ -12,24 +12,19 @@ from deepface.commons.logger import Logger
 
 logger = Logger()
 
-tf_version = package_utils.get_tf_major_version()
-
-# conditional imports
-if tf_version == 1:
-    from keras.models import Sequential
-    from keras.layers import (
-        Dropout,
-        Dense,
-    )
-else:
-    from tensorflow.keras.models import Sequential
-    from tensorflow.keras.layers import (
-        Dropout,
-        Dense,
-    )
-
 
 def test_loading_broken_weights():
+    # keras model is required to load h5 weights, skip on pytorch and onnx environments
+    pytest.importorskip("tensorflow")
+
+    # conditional imports
+    if package_utils.get_tf_major_version() == 1:
+        from keras.models import Sequential
+        from keras.layers import Dropout, Dense
+    else:
+        from tensorflow.keras.models import Sequential
+        from tensorflow.keras.layers import Dropout, Dense
+
     home = folder_utils.get_deepface_home()
     weight_file = os.path.join(home, ".deepface/weights/vgg_face_weights.h5")
 
@@ -51,6 +46,14 @@ def test_loading_broken_weights():
         model = weight_utils.load_model_weights(model=model, weight_file=weight_file)
 
     logger.info("✅ test loading broken weight file is done")
+
+
+@pytest.fixture(autouse=True)
+def mock_requests_head():
+    # sources are checked with a head request before being downloaded with gdown
+    with mock.patch("requests.head") as mocked:
+        mocked.return_value.status_code = 200
+        yield mocked
 
 
 @mock.patch("deepface.commons.folder_utils.get_deepface_home")  # Update with your actual module
@@ -152,6 +155,129 @@ class TestDownloadWeightFeature:
 
         logger.info("✅ test download weights with no compression is done")
 
+    def test_download_weights_if_necessary_backup_source(
+        self,
+        mock_open: MagicMock,
+        mock_zipfile: MagicMock,
+        mock_bz2file: MagicMock,
+        mock_makedir: MagicMock,
+        mock_isfile: MagicMock,
+        mock_gdown: MagicMock,
+        mock_get_deepface_home: MagicMock,
+    ):
+        mock_get_deepface_home.return_value = os.path.normpath("/mock/home")
+        mock_isfile.return_value = False
+
+        file_name = "model_weights.h5"
+        source_urls = [
+            "http://example.com/model_weights.h5",
+            "http://backup.example.com/model_weights.h5",
+        ]
+
+        expected_path = os.path.normpath("/mock/home/.deepface/weights/model_weights.h5")
+
+        # primary source fails, backup one succeeds (gdown returns the output path on success)
+        mock_gdown.side_effect = [Exception("Download failed!"), expected_path]
+
+        result = weight_utils.download_weights_if_necessary(file_name, source_urls)
+        assert result == expected_path
+        assert mock_gdown.call_args_list == [
+            mock.call(source_urls[0], expected_path, quiet=False),
+            mock.call(source_urls[1], expected_path, quiet=False),
+        ]
+
+        logger.info("✅ test download weights from backup source is done")
+
+    def test_download_weights_if_necessary_backup_source_when_primary_not_found(
+        self,
+        mock_open: MagicMock,
+        mock_zipfile: MagicMock,
+        mock_bz2file: MagicMock,
+        mock_makedir: MagicMock,
+        mock_isfile: MagicMock,
+        mock_gdown: MagicMock,
+        mock_get_deepface_home: MagicMock,
+        mock_requests_head: MagicMock,
+    ):
+        mock_get_deepface_home.return_value = os.path.normpath("/mock/home")
+        mock_isfile.return_value = False
+
+        file_name = "model_weights.h5"
+        source_urls = [
+            "http://example.com/model_weights.h5",
+            "http://backup.example.com/model_weights.h5",
+        ]
+
+        # gdown does not raise for 404, so the primary source must be skipped before it
+        not_found, found = MagicMock(status_code=404), MagicMock(status_code=200)
+        mock_requests_head.side_effect = [not_found, found]
+
+        weight_utils.download_weights_if_necessary(file_name, source_urls)
+
+        expected_path = os.path.normpath("/mock/home/.deepface/weights/model_weights.h5")
+        mock_gdown.assert_called_once_with(source_urls[1], expected_path, quiet=False)
+
+        logger.info("✅ test download weights from backup source when primary is not found done")
+
+    def test_download_weights_if_necessary_primary_source_first(
+        self,
+        mock_open: MagicMock,
+        mock_zipfile: MagicMock,
+        mock_bz2file: MagicMock,
+        mock_makedir: MagicMock,
+        mock_isfile: MagicMock,
+        mock_gdown: MagicMock,
+        mock_get_deepface_home: MagicMock,
+    ):
+        mock_get_deepface_home.return_value = os.path.normpath("/mock/home")
+        mock_isfile.return_value = False
+
+        file_name = "model_weights.h5"
+        source_urls = [
+            "http://example.com/model_weights.h5",
+            "http://backup.example.com/model_weights.h5",
+        ]
+
+        weight_utils.download_weights_if_necessary(file_name, source_urls)
+
+        # backup source must not be touched when the primary one succeeds
+        expected_path = os.path.normpath("/mock/home/.deepface/weights/model_weights.h5")
+        mock_gdown.assert_called_once_with(source_urls[0], expected_path, quiet=False)
+
+        logger.info("✅ test download weights from primary source is done")
+
+    def test_download_weights_if_necessary_all_sources_fail(
+        self,
+        mock_open: MagicMock,
+        mock_zipfile: MagicMock,
+        mock_bz2file: MagicMock,
+        mock_makedir: MagicMock,
+        mock_isfile: MagicMock,
+        mock_gdown: MagicMock,
+        mock_get_deepface_home: MagicMock,
+    ):
+        mock_get_deepface_home.return_value = os.path.normpath("/mock/home")
+        mock_isfile.return_value = False
+
+        file_name = "model_weights.h5"
+        source_urls = [
+            "http://example.com/model_weights.h5",
+            "http://backup.example.com/model_weights.h5",
+        ]
+
+        mock_gdown.side_effect = Exception("Download failed!")
+
+        with pytest.raises(
+            ValueError,
+            match=f"⛓️‍💥 An exception occurred while downloading {file_name} from "
+            f"{source_urls[0]}, {source_urls[1]}.",
+        ):
+            weight_utils.download_weights_if_necessary(file_name, source_urls)
+
+        assert mock_gdown.call_count == 2
+
+        logger.info("✅ test download weights while all sources fail is done")
+
     def test_download_weights_if_necessary_zip(
         self,
         mock_open: MagicMock,
@@ -214,8 +340,10 @@ class TestDownloadWeightFeature:
         source_url = "http://example.com/model_weights.bz2"
         compress_type = "bz2"
 
-        # Simulate the download success
-        mock_gdown.return_value = None
+        # Simulate the download success (gdown returns the output path on success)
+        mock_gdown.return_value = os.path.normpath(
+            "/mock/home/.deepface/weights/model_weights.h5.bz2"
+        )
 
         # Simulate the BZ2 file reading behavior
         mock_bz2file.return_value.__enter__.return_value.read.return_value = b"fake data"

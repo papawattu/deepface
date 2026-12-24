@@ -11,7 +11,7 @@ import cv2
 from deepface.modules import modeling
 from deepface.models.Detector import Detector, DetectedFace, FacialAreaRegion
 from deepface.commons import image_utils
-from deepface.models.face_detection import OpenCv
+from deepface.models.face_detection.opencv import OpenCv
 from deepface.modules.exceptions import FaceNotDetected
 from deepface.modules.exceptions import UnimplementedError, ImgNotFound
 from deepface.commons.logger import Logger
@@ -67,7 +67,7 @@ def extract_faces(
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8n', 'yolov8m', 'yolov8l', 'yolov11n',
             'yolov11s', 'yolov11m', 'yolov11l', 'yolov12n', 'yolov12s', 'yolov12m','yolov12l'
-            'centerface' or 'skip' (default is opencv)
+            'centerface', 'scrfd' or 'skip' (default is opencv)
 
         enforce_detection (boolean): If no face is detected in an image, raise an exception.
             Default is True. Set to False to avoid the exception for low-resolution images.
@@ -86,6 +86,8 @@ def extract_faces(
             face image output face image normalization (default is True).
 
         anti_spoofing (boolean): Flag to enable anti spoofing (default is False).
+
+        max_faces (int): Set a limit on the number of faces to be processed (default is None).
 
     Returns:
         results (List[Dict[str, Any]]): A list of dictionaries, where each dictionary contains:
@@ -179,6 +181,10 @@ def extract_faces(
         if current_img.shape[0] == 0 or current_img.shape[1] == 0:
             continue
 
+        # Normalized faces are float64, which OpenCV's grayscale conversion cannot consume.
+        if (grayscale is True or color_face == "gray") and current_img.dtype == np.float64:
+            current_img = current_img.astype(np.float32)
+
         if grayscale is True:
             logger.warn("Parameter grayscale is deprecated. Use color_face instead.")
             current_img = cv2.cvtColor(current_img, cv2.COLOR_BGR2GRAY)
@@ -195,13 +201,21 @@ def extract_faces(
                 )
 
         if normalize_face:
-            current_img = current_img / 255  # normalize input in [0, 1]
+            if current_img.max() > 1:
+                current_img = current_img / 255  # normalize input in [0, 1]
 
         # cast to int for flask, and do final checks for borders
-        x = max(0, int(current_region.x))
-        y = max(0, int(current_region.y))
-        w = min(width - x - 1, int(current_region.w))
-        h = min(height - y - 1, int(current_region.h))
+        # clip the box to the image, including the part that overflows to the left or top
+        x1 = int(current_region.x)
+        y1 = int(current_region.y)
+        x = max(0, x1)
+        y = max(0, y1)
+        w = max(0, min(width, x1 + int(current_region.w)) - x)
+        h = max(0, min(height, y1 + int(current_region.h)) - y)
+
+        # a box that lies entirely in the padding has nothing left, skip it like align=False
+        if w == 0 or h == 0:
+            continue
 
         landmarks = {
             "left_eye": current_region.left_eye,
@@ -211,7 +225,7 @@ def extract_faces(
             "mouth_right": current_region.mouth_right,
         }
 
-        # convert these to raw python types to ensure compability with Flask
+        # convert these to raw python types to ensure compatibility with Flask
         for key, value in landmarks.items():
             if value is not None:
                 landmarks[key] = (int(value[0]), int(value[1]))
@@ -278,6 +292,9 @@ def detect_faces(
         align (bool): enable or disable alignment after detection
 
         expand_percentage (int): expand detected facial area with a percentage (default is 0).
+
+        max_faces (int): Set a limit on the number of faces to be processed. If set,
+            only the largest faces are kept (default is None).
 
     Returns:
         results (List[DetectedFace]): A list of DetectedFace objects
@@ -372,6 +389,11 @@ def extract_face(
         w = min(img.shape[1] - x, expanded_w)
         h = min(img.shape[0] - y, expanded_h)
 
+    # Clip the box before slicing: negative indexes count from the end of the image.
+    w = max(0, min(img.shape[1], x + w) - max(0, x))
+    h = max(0, min(img.shape[0], y + h) - max(0, y))
+    x, y = max(0, x), max(0, y)
+
     # extract detected face unaligned
     detected_face = img[int(y) : int(y + h), int(x) : int(x + w)]
 
@@ -396,7 +418,7 @@ def extract_face(
     if align is True:  # and left_eye is not None and right_eye is not None:
         # we were aligning the original image before, but this comes with an extra cost
         # instead we now focus on the facial area with a margin
-        # and align it instead of original image to decrese the cost
+        # and align it instead of original image to decrease the cost
         sub_img, relative_x, relative_y = extract_sub_image(img=img, facial_area=(x, y, w, h))
 
         aligned_sub_img, angle = align_img_wrt_eyes(
@@ -511,7 +533,7 @@ def align_img_wrt_eyes(
     right_eye: Optional[Union[List[float], List[int], Tuple[float, float], Tuple[int, int]]],
 ) -> Tuple[NDArray[Any], float]:
     """
-    Align a given image horizantally with respect to their left and right eye locations
+    Align a given image horizontally with respect to their left and right eye locations
     Args:
         img (np.ndarray): pre-loaded image with detected face
         left_eye (list or tuple): coordinates of left eye with respect to the person itself
@@ -545,7 +567,7 @@ def project_facial_area(
     """
     Update pre-calculated facial area coordinates after image itself
         rotated with respect to the eyes.
-    Inspried from the work of @UmutDeniz26 - github.com/serengil/retinaface/pull/80
+    Inspired from the work of @UmutDeniz26 - github.com/serengil/retinaface/pull/80
 
     Args:
         facial_area (tuple of int): Representing the (x1, y1, x2, y2) of the facial area.
@@ -559,7 +581,7 @@ def project_facial_area(
             (x1, y1, x2, y2) or (x1, y1, x1+w1, y1+h1) of the rotated facial area.
     """
 
-    # Normalize the witdh of the angle so we don't have to
+    # Normalize the width of the angle so we don't have to
     # worry about rotations greater than 360 degrees.
     # We workaround the quirky behavior of the modulo operator
     # for negative angle values.

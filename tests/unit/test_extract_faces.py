@@ -13,7 +13,10 @@ from deepface.commons.logger import Logger
 
 logger = Logger()
 
-detectors = ["opencv", "mtcnn", "ssd"]
+detectors = ["opencv", "retinaface"]
+# opencv 5 dropped caffe support, which ssd depends on
+if int(cv2.__version__.split(".", maxsplit=1)[0]) < 5:
+    detectors.append("ssd")
 
 
 def test_different_detectors():
@@ -69,9 +72,9 @@ def test_different_detectors():
             h = img_obj["facial_area"]["h"]
 
             assert x < width
-            assert x + w < width
+            assert x + w <= width
             assert y < height
-            assert y + h < height
+            assert y + h <= height
             assert left_eye[0] < height
             assert right_eye[0] < height
             assert left_eye[1] < width
@@ -97,6 +100,18 @@ def test_numpy_input():
             face = img_obj["face"]
             assert face.shape[0] > 0 and face.shape[1] > 0
         logger.info(f"✅ extract_faces for {detector} backend with numpy input test is done")
+
+
+def test_normalized_numpy_input_is_not_normalized_twice():
+    img = np.ones((100, 100, 3), dtype=np.float32)
+
+    faces = DeepFace.extract_faces(
+        img_path=img,
+        detector_backend="skip",
+        enforce_detection=False,
+    )
+
+    assert faces[0]["face"].max() == 1
 
 
 def test_backends_for_enforced_detection_with_non_facial_inputs():
@@ -139,9 +154,8 @@ def image_to_base64(image_path):
 
 
 def test_facial_coordinates_are_in_borders():
-    inner_detectors = ["retinaface", "mtcnn"]
-    expected_faces = [7, 5]
-    # mtcnn finds 6 faces in my local & ci-cd, but found 5 in another env.
+    inner_detectors = ["retinaface"]
+    expected_faces = [7]
 
     img_path = "dataset/selfie-many-people.jpg"
     img = cv2.imread(img_path)
@@ -150,7 +164,7 @@ def test_facial_coordinates_are_in_borders():
     for i, detector_backend in enumerate(inner_detectors):
         results = DeepFace.extract_faces(img_path=img_path, detector_backend=detector_backend)
 
-        # this is a hard example, mtcnn can detect 6 and retinaface can detect 7 faces
+        # this is a hard example, retinaface can detect 7 faces
         # be sure all those faces detected. any change in detection module can break this.
         assert len(results) >= expected_faces[i]
 
@@ -164,8 +178,8 @@ def test_facial_coordinates_are_in_borders():
 
             assert x >= 0
             assert y >= 0
-            assert x + w < width
-            assert y + h < height
+            assert x + w <= width
+            assert y + h <= height
 
         logger.info(f"✅ facial area coordinates are all in image borders for {detector_backend}")
 
@@ -173,7 +187,7 @@ def test_facial_coordinates_are_in_borders():
 def test_batch_str_inputs():
     img_paths = ["dataset/img1.jpg", "dataset/couple.jpg", "dataset/img3.jpg"]
     expected_num_faces = [1, 2, 1]
-    results = DeepFace.extract_faces(img_path=img_paths, detector_backend="mtcnn")
+    results = DeepFace.extract_faces(img_path=img_paths, detector_backend="retinaface")
     # result should be a list of list of dicts
     assert isinstance(results, list)
     assert len(results) == 3

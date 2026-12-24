@@ -29,10 +29,10 @@ detector_backends = [
     "ssd",
     "dlib",
     "mtcnn",
-    "fastmtcnn",
     # "mediapipe", # crashed in mac
     "retinaface",
     "yunet",
+    "scrfd",
     "yolov8n",
     "yolov8m",
     "yolov8l",

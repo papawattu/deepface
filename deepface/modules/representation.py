@@ -5,14 +5,12 @@ from collections import defaultdict
 # 3rd party dependencies
 import numpy as np
 from numpy.typing import NDArray
-from lightphe import LightPHE
 
 # project dependencies
 from deepface.commons import image_utils
 from deepface.modules import modeling, detection, preprocessing
 from deepface.models.FacialRecognition import FacialRecognition
 from deepface.modules.normalization import normalize_embedding_l2, normalize_embedding_minmax
-from deepface.modules.encryption import encrypt_embeddings
 from deepface.modules.exceptions import SpoofDetected
 from deepface.commons.logger import Logger
 
@@ -33,7 +31,6 @@ def represent(
     l2_normalize: bool = False,
     minmax_normalize: bool = False,
     return_face: bool = False,
-    cryptosystem: Optional[LightPHE] = None,
 ) -> Union[List[Dict[str, Any]], List[List[Dict[str, Any]]]]:
     """
     Represent facial images as multi-dimensional vector embeddings.
@@ -54,7 +51,7 @@ def represent(
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8n', 'yolov8m', 'yolov8l', 'yolov11n',
             'yolov11s', 'yolov11m', 'yolov11l', 'yolov12n', 'yolov12s', 'yolov12m', 'yolov12l'
-            'centerface' or 'skip'.
+            'centerface', 'scrfd' or 'skip'.
 
         align (boolean): Perform alignment based on the eye positions.
 
@@ -76,12 +73,6 @@ def represent(
         return_face (bool): If True, the detected face images will also be returned along
             with embeddings. Default is False.
 
-        cryptosystem (LightPHE): An instance of a partially homomorphic encryption system
-            to encrypt the output embeddings. If provided, the embeddings will be encrypted
-            using the specified cryptosystem. Then, you will be able to perform homomorphic
-            operations on the encrypted embeddings without decrypting them first.
-            Check out the repo to find out more: https://github.com/serengil/lightphe
-
     Returns:
         results (List[Dict[str, Any]] or List[Dict[str, Any]]): A list of dictionaries.
             Result type becomes List of List of Dict if batch input passed.
@@ -96,22 +87,26 @@ def represent(
             the full image area and is nonsensical.
         - face_confidence (float): Confidence score of face detection. If `detector_backend` is set
             to 'skip', the confidence will be 0 and is nonsensical.
-        - encrypted_embedding (List[Any]): Encrypted multidimensional vector representing
-            facial features. This field is included only if a `cryptosystem` is provided.
     """
     resp_objs = []
 
-    model: FacialRecognition = modeling.build_model(
-        task="facial_recognition", model_name=model_name
-    )
-
     # Handle list of image paths or 4D numpy array
+    is_batch = isinstance(img_path, list) or (
+        isinstance(img_path, np.ndarray) and img_path.ndim == 4
+    )
     if isinstance(img_path, list):
         images = img_path
     elif isinstance(img_path, np.ndarray) and img_path.ndim == 4:
         images = [img_path[i] for i in range(img_path.shape[0])]
     else:
         images = [img_path]
+
+    if not images:
+        return []
+
+    model: FacialRecognition = modeling.build_model(
+        task="facial_recognition", model_name=model_name
+    )
 
     batch_images, batch_regions, batch_confidences, batch_indexes = [], [], [], []
 
@@ -147,10 +142,15 @@ def represent(
             img_objs = [
                 {
                     "face": img,
-                    "facial_area": {"x": 0, "y": 0, "w": img.shape[0], "h": img.shape[1]},
+                    "facial_area": {"x": 0, "y": 0, "w": img.shape[1], "h": img.shape[0]},
                     "confidence": 0,
                 }
             ]
+            if anti_spoofing is True:
+                antispoof_model = modeling.build_model(task="spoofing", model_name="Fasnet")
+                img_objs[0]["is_real"], _ = antispoof_model.analyze(
+                    img=img[:, :, ::-1], facial_area=(0, 0, img.shape[1], img.shape[0])
+                )
         # ---------------------------------
 
         if max_faces is not None and max_faces < len(img_objs):
@@ -190,8 +190,14 @@ def represent(
             batch_confidences.append(confidence)
             batch_indexes.append(idx)
 
+    if not batch_images:
+        empty_results: List[List[Dict[str, Any]]] = [[] for _ in images]
+        return empty_results if is_batch else []
+
     # Convert list of images to a numpy array for batch processing
     batch_images_np = np.concatenate(batch_images, axis=0)
+    # The batch owns the pixels now; release the per-face arrays before inference.
+    del batch_images, img
 
     # Forward pass through the model for the entire batch
     embeddings = model.forward(batch_images_np)
@@ -202,24 +208,18 @@ def represent(
     if l2_normalize:
         embeddings = normalize_embedding_l2(embeddings)
 
-    encrypted_embeddings = encrypt_embeddings(embeddings, cryptosystem)
-
     resp_objs_dict = defaultdict(list)
     for idy, batch_index in enumerate(batch_indexes):
         resp_obj = {
-            "embedding": embeddings if len(batch_images) == 1 else embeddings[idy],
+            "embedding": embeddings if len(batch_images_np) == 1 else embeddings[idy],
             "facial_area": batch_regions[idy],
             "face_confidence": batch_confidences[idy],
         }
 
         if return_face:
             resp_obj["face"] = batch_images_np[idy]
-        if cryptosystem is not None and encrypted_embeddings is not None:
-            resp_obj["encrypted_embedding"] = (
-                encrypted_embeddings if len(batch_images) == 1 else encrypted_embeddings[idy]
-            )
         resp_objs_dict[batch_index].append(resp_obj)
 
     resp_objs = [resp_objs_dict[idx] for idx in range(len(images))]
 
-    return resp_objs[0] if len(images) == 1 else resp_objs
+    return resp_objs if is_batch else resp_objs[0]

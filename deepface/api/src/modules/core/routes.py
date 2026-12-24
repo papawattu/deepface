@@ -21,10 +21,33 @@ blueprint = Blueprint('routes', __name__)
 
 # pylint: disable=no-else-return, broad-except
 
+# route decorators are untyped for mypy when flask, which comes with the api extra, is missing
 
-@blueprint.route("/")
+
+@blueprint.route("/")  # type: ignore[misc]
 def home() -> str:
-    return f"<h1>Welcome to DeepFace API v{__version__}! (ci-demo v0.0.11)</h1>"
+    return f"<h1>Welcome to DeepFace API v{__version__}!</h1>"
+
+
+def read_options() -> Dict[str, Any]:
+    raw_options = request.get_json() if request.is_json else request.form.to_dict()
+    if not isinstance(raw_options, dict):
+        raise ValueError("Expected a JSON object with named options")
+    options: Dict[str, Any] = raw_options
+
+    for key in ("align", "enforce_detection", "anti_spoofing", "l2_normalize", "similarity_search"):
+        if key not in options:
+            continue
+        value = options[key]
+        if isinstance(value, str):
+            value = value.strip().lower()
+        if value in (True, "true", "1"):
+            options[key] = True
+        elif value in (False, "false", "0"):
+            options[key] = False
+        else:
+            raise ValueError(f"Expected a boolean for '{key}'")
+    return options
 
 
 def extract_image_from_request(img_key: str) -> Union[str, NDArray[Any]]:
@@ -57,7 +80,7 @@ def extract_image_from_request(img_key: str) -> Union[str, NDArray[Any]]:
         return np_img
     # Check if the request is coming as base64, file path or url from json or form data
     elif request.is_json or request.form:
-        input_args = request.get_json() or request.form.to_dict()
+        input_args = request.get_json() if request.is_json else request.form.to_dict()
 
         if input_args is None:
             raise ValueError("empty input set passed")
@@ -74,16 +97,17 @@ def extract_image_from_request(img_key: str) -> Union[str, NDArray[Any]]:
     raise ValueError(f"'{img_key}' not found in request in either json or form data")
 
 
-@blueprint.route("/represent", methods=["POST"])
+@blueprint.route("/represent", methods=["POST"])  # type: ignore[misc]
 def represent() -> Tuple[Dict[str, Any], int]:
     # load injected container
     container: Container = blueprint.container  # type: ignore[attr-defined]
     if not container.auth_service.validate(request.headers):
         return {"message": "Invalid or missing authentication token"}, 401
 
-    input_args = (request.is_json and request.get_json()) or (
-        request.form and request.form.to_dict()
-    )
+    try:
+        input_args = read_options()
+    except ValueError as err:
+        return {"exception": str(err)}, 400
 
     try:
         img = extract_image_from_request("img")
@@ -96,9 +120,9 @@ def represent() -> Tuple[Dict[str, Any], int]:
         img_path=img,
         model_name=input_args.get("model_name", "VGG-Face"),
         detector_backend=input_args.get("detector_backend", "opencv"),
-        enforce_detection=bool(input_args.get("enforce_detection", True)),
-        align=bool(input_args.get("align", True)),
-        anti_spoofing=bool(input_args.get("anti_spoofing", False)),
+        enforce_detection=input_args.get("enforce_detection", True),
+        align=input_args.get("align", True),
+        anti_spoofing=input_args.get("anti_spoofing", False),
         max_faces=int(max_faces) if max_faces is not None else None,
     )
 
@@ -107,16 +131,17 @@ def represent() -> Tuple[Dict[str, Any], int]:
     return obj, status_code
 
 
-@blueprint.route("/verify", methods=["POST"])
+@blueprint.route("/verify", methods=["POST"])  # type: ignore[misc]
 def verify() -> Tuple[Dict[str, Any], int]:
     # load injected container
     container: Container = blueprint.container  # type: ignore[attr-defined]
     if not container.auth_service.validate(request.headers):
         return {"message": "Invalid or missing authentication token"}, 401
 
-    input_args = (request.is_json and request.get_json()) or (
-        request.form and request.form.to_dict()
-    )
+    try:
+        input_args = read_options()
+    except ValueError as err:
+        return {"exception": str(err)}, 400
 
     try:
         img1 = extract_image_from_request("img1")
@@ -134,9 +159,9 @@ def verify() -> Tuple[Dict[str, Any], int]:
         model_name=input_args.get("model_name", "VGG-Face"),
         detector_backend=input_args.get("detector_backend", "opencv"),
         distance_metric=input_args.get("distance_metric", "cosine"),
-        align=bool(input_args.get("align", True)),
-        enforce_detection=bool(input_args.get("enforce_detection", True)),
-        anti_spoofing=bool(input_args.get("anti_spoofing", False)),
+        align=input_args.get("align", True),
+        enforce_detection=input_args.get("enforce_detection", True),
+        anti_spoofing=input_args.get("anti_spoofing", False),
     )
 
     logger.debug(verification)
@@ -144,16 +169,17 @@ def verify() -> Tuple[Dict[str, Any], int]:
     return verification, status_code
 
 
-@blueprint.route("/analyze", methods=["POST"])
+@blueprint.route("/analyze", methods=["POST"])  # type: ignore[misc]
 def analyze() -> Tuple[Dict[str, Any], int]:
     # load injected container
     container: Container = blueprint.container  # type: ignore[attr-defined]
     if not container.auth_service.validate(request.headers):
         return {"message": "Invalid or missing authentication token"}, 401
 
-    input_args = (request.is_json and request.get_json()) or (
-        request.form and request.form.to_dict()
-    )
+    try:
+        input_args = read_options()
+    except ValueError as err:
+        return {"exception": str(err)}, 400
 
     try:
         img = extract_image_from_request("img")
@@ -179,9 +205,9 @@ def analyze() -> Tuple[Dict[str, Any], int]:
         img_path=img,
         actions=actions,
         detector_backend=input_args.get("detector_backend", "opencv"),
-        enforce_detection=bool(input_args.get("enforce_detection", True)),
-        align=bool(input_args.get("align", True)),
-        anti_spoofing=bool(input_args.get("anti_spoofing", False)),
+        enforce_detection=input_args.get("enforce_detection", True),
+        align=input_args.get("align", True),
+        anti_spoofing=input_args.get("anti_spoofing", False),
     )
 
     logger.debug(demographies)
@@ -189,7 +215,7 @@ def analyze() -> Tuple[Dict[str, Any], int]:
     return demographies, status_code
 
 
-@blueprint.route("/find", methods=["POST"])
+@blueprint.route("/find", methods=["POST"])  # type: ignore[misc]
 def find() -> Tuple[Dict[str, Any], int]:
     # load injected container
     container: Container = blueprint.container  # type: ignore[attr-defined]
@@ -220,7 +246,7 @@ def find() -> Tuple[Dict[str, Any], int]:
     return results, status_code
 
 
-@blueprint.route("/register", methods=["POST"])
+@blueprint.route("/register", methods=["POST"])  # type: ignore[misc]
 def register() -> Tuple[Dict[str, Any], int]:
     # load injected variables and container
     variables: Variables = blueprint.variables  # type: ignore[attr-defined]
@@ -234,9 +260,10 @@ def register() -> Tuple[Dict[str, Any], int]:
             " environment variables"
         }, 500
 
-    input_args = (request.is_json and request.get_json()) or (
-        request.form and request.form.to_dict()
-    )
+    try:
+        input_args = read_options()
+    except ValueError as err:
+        return {"exception": str(err)}, 400
 
     try:
         img = extract_image_from_request("img")
@@ -248,12 +275,12 @@ def register() -> Tuple[Dict[str, Any], int]:
         img_name=input_args.get("img_name"),
         model_name=input_args.get("model_name", "VGG-Face"),
         detector_backend=input_args.get("detector_backend", "opencv"),
-        enforce_detection=bool(input_args.get("enforce_detection", True)),
-        align=bool(input_args.get("align", True)),
-        l2_normalize=bool(input_args.get("l2_normalize", False)),
+        enforce_detection=input_args.get("enforce_detection", True),
+        align=input_args.get("align", True),
+        l2_normalize=input_args.get("l2_normalize", False),
         expand_percentage=int(input_args.get("expand_percentage", 0)),
         normalization=input_args.get("normalization", "base"),
-        anti_spoofing=bool(input_args.get("anti_spoofing", False)),
+        anti_spoofing=input_args.get("anti_spoofing", False),
         database_type=variables.database_type,
         connection_details=variables.conection_details,
     )
@@ -266,7 +293,7 @@ def register() -> Tuple[Dict[str, Any], int]:
     return result, status_code
 
 
-@blueprint.route("/search", methods=["POST"])
+@blueprint.route("/search", methods=["POST"])  # type: ignore[misc]
 def search() -> Tuple[Dict[str, Any], int]:
     # load injected variables and container
     variables: Variables = blueprint.variables  # type: ignore[attr-defined]
@@ -280,9 +307,10 @@ def search() -> Tuple[Dict[str, Any], int]:
             " environment variables"
         }, 500
 
-    input_args = (request.is_json and request.get_json()) or (
-        request.form and request.form.to_dict()
-    )
+    try:
+        input_args = read_options()
+    except ValueError as err:
+        return {"exception": str(err)}, 400
 
     try:
         img = extract_image_from_request("img")
@@ -293,22 +321,68 @@ def search() -> Tuple[Dict[str, Any], int]:
         img=img,
         model_name=input_args.get("model_name", "VGG-Face"),
         detector_backend=input_args.get("detector_backend", "opencv"),
-        enforce_detection=bool(input_args.get("enforce_detection", True)),
-        align=bool(input_args.get("align", True)),
+        enforce_detection=input_args.get("enforce_detection", True),
+        align=input_args.get("align", True),
         distance_metric=input_args.get("distance_metric", "cosine"),
-        l2_normalize=bool(input_args.get("l2_normalize", False)),
+        l2_normalize=input_args.get("l2_normalize", False),
         database_type=variables.database_type,
         connection_details=variables.conection_details,
         search_method=input_args.get("search_method", "exact"),
         expand_percentage=int(input_args.get("expand_percentage", 0)),
         normalization=input_args.get("normalization", "base"),
-        anti_spoofing=bool(input_args.get("anti_spoofing", False)),
-        similarity_search=bool(input_args.get("similarity_search", False)),
+        anti_spoofing=input_args.get("anti_spoofing", False),
+        similarity_search=input_args.get("similarity_search", False),
         k=int(input_args.get("k", 5)) if input_args.get("k") is not None else None,
     )
 
 
-@blueprint.route("/build/index", methods=["POST"])
+@blueprint.route("/identify", methods=["POST"])  # type: ignore[misc]
+def identify() -> Tuple[Dict[str, Any], int]:
+    # load injected variables and container
+    variables: Variables = blueprint.variables  # type: ignore[attr-defined]
+    container: Container = blueprint.container  # type: ignore[attr-defined]
+    if not container.auth_service.validate(request.headers):
+        return {"message": "Invalid or missing authentication token"}, 401
+
+    if variables.conection_details is None:
+        return {
+            "error": "Database connection details must be provided in `DEEPFACE_CONNECTION_DETAILS`"
+            " environment variables"
+        }, 500
+
+    try:
+        input_args = read_options()
+    except ValueError as err:
+        return {"exception": str(err)}, 400
+
+    # id of the registered identity, as search returns it
+    identity_id = input_args.get("identity_id")
+    if identity_id is None or identity_id == "":
+        return {"exception": "'identity_id' is required"}, 400
+
+    try:
+        img = extract_image_from_request("img")
+    except Exception as err:
+        return {"exception": str(err)}, 400
+
+    return service.identify(
+        img=img,
+        identity_id=identity_id,
+        model_name=input_args.get("model_name", "VGG-Face"),
+        detector_backend=input_args.get("detector_backend", "opencv"),
+        distance_metric=input_args.get("distance_metric", "cosine"),
+        enforce_detection=input_args.get("enforce_detection", True),
+        align=input_args.get("align", True),
+        l2_normalize=input_args.get("l2_normalize", False),
+        expand_percentage=int(input_args.get("expand_percentage", 0)),
+        normalization=input_args.get("normalization", "base"),
+        anti_spoofing=input_args.get("anti_spoofing", False),
+        database_type=variables.database_type,
+        connection_details=variables.conection_details,
+    )
+
+
+@blueprint.route("/build/index", methods=["POST"])  # type: ignore[misc]
 def build_index() -> Tuple[Dict[str, Any], int]:
     # load injected variables and container
     variables: Variables = blueprint.variables  # type: ignore[attr-defined]
@@ -322,15 +396,16 @@ def build_index() -> Tuple[Dict[str, Any], int]:
             " environment variables"
         }, 500
 
-    input_args = (request.is_json and request.get_json()) or (
-        request.form and request.form.to_dict()
-    )
+    try:
+        input_args = read_options()
+    except ValueError as err:
+        return {"exception": str(err)}, 400
 
     return service.build_index(
         model_name=input_args.get("model_name", "VGG-Face"),
         detector_backend=input_args.get("detector_backend", "opencv"),
-        align=bool(input_args.get("align", True)),
-        l2_normalize=bool(input_args.get("l2_normalize", False)),
+        align=input_args.get("align", True),
+        l2_normalize=input_args.get("l2_normalize", False),
         database_type=variables.database_type,
         connection_details=variables.conection_details,
     )

@@ -50,8 +50,20 @@ DeepFace is a lightweight [face recognition](https://sefiks.com/2018/08/06/deep-
 
 The easiest way to install deepface is to download it from [`PyPI`](https://pypi.org/project/deepface/). It's going to install the library itself and its prerequisites as well.
 
+DeepFace is framework agnostic: it can run on top of **ONNX Runtime**, **TensorFlow** or **PyTorch**. ONNX keeps the install lightweight (a few hundred MB), whereas TensorFlow and PyTorch typically add one to several GB. See the [`backend engine benchmark`](https://github.com/serengil/deepface/tree/master/experiments/engines) for more details.
+
 ```shell
+# runs deepface on onnxruntime by default
 $ pip install deepface
+
+# or to run deepface on tensorflow
+# $ pip install "deepface[tensorflow]"
+
+# or to run deepface on pytorch
+# $ pip install "deepface[pytorch]"
+
+# manage backend deep learning framework if you have many
+# export DEEPFACE_BACKEND_ENGINE=onnx  # or tensorflow, pytorch
 ```
 
 Alternatively, you can also install deepface from its source code. Source code may have new features not published in pip release yet.
@@ -59,7 +71,7 @@ Alternatively, you can also install deepface from its source code. Source code m
 ```shell
 $ git clone https://github.com/serengil/deepface.git
 $ cd deepface
-$ pip install -e .
+$ pip install -e .  # runs on onnxruntime, or pip install -e ".[tensorflow]" or pip install -e ".[pytorch]"
 ```
 
 Once you installed the library, then you will be able to import it and use its functionalities.
@@ -82,7 +94,7 @@ result: dict = DeepFace.verify(img1_path = "img1.jpg", img2_path = "img2.jpg")
 
 **Face recognition** - [`Tutorial`](https://sefiks.com/2026/01/01/introducing-brand-new-face-recognition-in-deepface/), [`Demo`](https://youtu.be/Hrjp-EStM_s)
 
-[Face recognition](https://sefiks.com/2020/05/25/large-scale-face-recognition-for-deep-learning/) requires applying face verification many times. DeepFace provides an out-of-the-box `find` function that searches for the identity of an input image within a specified database path.
+[Face recognition](https://sefiks.com/2020/05/25/large-scale-face-recognition-for-deep-learning/) requires applying face verification many times. DeepFace provides an out-of-the-box `find` function that searches for the identity of an input image within a specified folder, s3 or ftp.
 
 ```python
 dfs: List[pd.DataFrame] = DeepFace.find(img_path = "img1.jpg", db_path = "C:/my_db")
@@ -90,14 +102,26 @@ dfs: List[pd.DataFrame] = DeepFace.find(img_path = "img1.jpg", db_path = "C:/my_
 
 <p align="center"><img src="https://raw.githubusercontent.com/serengil/deepface/master/icon/stock-6-v2.jpg" width="95%"></p>
 
-Here, the `find` function relies on a directory-based face datastore and stores embeddings on disk. Alternatively, DeepFace provides a database-backed [`search`](https://sefiks.com/2026/01/01/introducing-brand-new-face-recognition-in-deepface/) functionality where embeddings are explicitly registered and queried with [`approximate nearest neighbor`](https://sefiks.com/2023/12/31/a-step-by-step-approximate-nearest-neighbor-example-in-python-from-scratch/) support. Currently, [postgres](https://sefiks.com/2023/06/22/vector-similarity-search-in-postgresql/), [mongo](https://sefiks.com/2021/01/22/deep-face-recognition-with-mongodb/), [neo4j](https://sefiks.com/2021/04/03/deep-face-recognition-with-neo4j/), [pgvector](https://sefiks.com/2024/07/05/postgres-as-a-vector-database-billion-scale-vector-similarity-search-with-pgvector/), [pinecone](https://sefiks.com/2021/05/19/large-scale-face-recognition-with-pinecone-vector-database/), milvus, qdrant and weaviate are supported as backend databases.
+**Database-backed face recognition** - [`Demo`](https://youtu.be/1nLxICWpsII)
+
+DeepFace supports database-backed operations for scalable face recognition, allowing embeddings to be explicitly registered in a database rather than processed on-the-fly or stored in local file structures. Supported backends include [postgres](https://sefiks.com/2023/06/22/vector-similarity-search-in-postgresql/), [mongo](https://sefiks.com/2021/01/22/deep-face-recognition-with-mongodb/), [neo4j](https://sefiks.com/2021/04/03/deep-face-recognition-with-neo4j/), [pgvector](https://sefiks.com/2024/07/05/postgres-as-a-vector-database-billion-scale-vector-similarity-search-with-pgvector/), [pinecone](https://sefiks.com/2021/05/19/large-scale-face-recognition-with-pinecone-vector-database/), milvus, qdrant, weaviate, sqlite, oracle, mssql, db2, redis, cassandra, and mysql.
+
+* `identify` serves as a database-backed alternative to `verify` for 1:1 identity verification.
+* `search` serves as a database-backed alternative to `find` for 1:N search with optional [`approximate nearest neighbor`](https://sefiks.com/2023/12/31/a-step-by-step-approximate-nearest-neighbor-example-in-python-from-scratch/) support.
 
 ```python
-# register an image into the database
-DeepFace.register(img = "img1.jpg")
+# register images into the database
+_ = DeepFace.register(img = "img1.jpg")
+_ = DeepFace.register(img = ["img2.jpg", "img3.jpg"])
+
+# identify a given image with a registered face
+result: dict = DeepFace.identify(img = "target.jpg", identity_id = "17")
 
 # perform exact search
 dfs: List[pd.DataFrame] = DeepFace.search(img = "target.jpg")
+
+# building index is required for ann search on non-vector dbs (e.g. postgres, mongo), but skipped for native vector dbs
+_ = DeepFace.build_index()
 
 # perform approximate nearest neighbor search
 dfs: List[pd.DataFrame] = DeepFace.search(img = "target.jpg", search_method = "ann")
@@ -135,7 +159,9 @@ user
 │   ├── Alice
 │   │   ├── Alice1.jpg
 │   │   ├── Alice2.jpg
-│   ├── Bob1.jpg
+│   ├── Bob.jpg
+│   ├── Charlie
+│   │   ├── Charlie.jpg
 ```
 
 Here, you can also find some real time demos for various models:
@@ -193,7 +219,7 @@ See [`BENCHMARKS`](https://github.com/serengil/deepface/tree/master/benchmarks) 
 
 **Face Detection and Alignment** - [`Demo`](https://youtu.be/GZ2p2hj2H5k)
 
-Face detection and alignment are important early stages of a modern face recognition pipeline. [Experiments](https://github.com/serengil/deepface/tree/master/benchmarks) show that detection increases the face recognition accuracy up to 42%, while alignment increases it up to 6%. [`OpenCV`](https://sefiks.com/2020/02/23/face-alignment-for-face-recognition-in-python-within-opencv/), [`Ssd`](https://sefiks.com/2020/08/25/deep-face-detection-with-opencv-in-python/), [`Dlib`](https://sefiks.com/2020/07/11/face-recognition-with-dlib-in-python/),  [`MtCnn`](https://sefiks.com/2020/09/09/deep-face-detection-with-mtcnn-in-python/), `Faster MtCnn`, [`RetinaFace`](https://sefiks.com/2021/04/27/deep-face-detection-with-retinaface-in-python/), [`MediaPipe`](https://sefiks.com/2022/01/14/deep-face-detection-with-mediapipe/), `Yolo`, `YuNet` and `CenterFace` detectors are wrapped in deepface.
+Face detection and alignment are important early stages of a modern face recognition pipeline. [Experiments](https://github.com/serengil/deepface/tree/master/benchmarks) show that detection increases the face recognition accuracy up to 42%, while alignment increases it up to 6%. [`OpenCV`](https://sefiks.com/2020/02/23/face-alignment-for-face-recognition-in-python-within-opencv/), [`Ssd`](https://sefiks.com/2020/08/25/deep-face-detection-with-opencv-in-python/), [`Dlib`](https://sefiks.com/2020/07/11/face-recognition-with-dlib-in-python/),  [`MtCnn`](https://sefiks.com/2020/09/09/deep-face-detection-with-mtcnn-in-python/), [`RetinaFace`](https://sefiks.com/2021/04/27/deep-face-detection-with-retinaface-in-python/), [`MediaPipe`](https://sefiks.com/2022/01/14/deep-face-detection-with-mediapipe/), `Yolo`, `YuNet`, `CenterFace` and `SCRFD` detectors are wrapped in deepface.
 
 <p align="center"><img src="https://raw.githubusercontent.com/serengil/deepface/master/icon/detector-portfolio-v6.jpg" width="95%"></p>
 
@@ -201,11 +227,11 @@ All deepface functions accept optional detector backend and align input argument
 
 ```python
 backends = [
-    'opencv', 'ssd', 'dlib', 'mtcnn', 'fastmtcnn',
-    'retinaface', 'mediapipe', 'yolov8n', 'yolov8m', 
+    'opencv', 'ssd', 'dlib', 'mtcnn', 'retinaface',
+    'mediapipe', 'yolov8n', 'yolov8m', 
     'yolov8l', 'yolov11n', 'yolov11s', 'yolov11m',
     'yolov11l', 'yolov12n', 'yolov12s', 'yolov12m',
-    'yolov12l', 'yunet', 'centerface',
+    'yolov12l', 'yunet', 'centerface', 'scrfd',
 ]
 detector = backends[3]
 align = True
@@ -280,15 +306,18 @@ DeepFace serves an API as well - see [`api folder`](https://github.com/serengil/
 
 ```shell
 # running the service directly
+pip install -e ".[api]"  # or pip install "deepface[api]"
 cd scripts && ./service.sh
+```
 
+```shell
 # running the service via docker
 cd scripts && ./dockerize.sh
 ```
 
 <p align="center"><img src="https://raw.githubusercontent.com/serengil/deepface/master/icon/deepface-api.jpg" width="90%"></p>
 
-Face verification, facial attribute analysis, vector representation and register & search functions are covered in the API. The API accepts images as file uploads (via form data), or as exact image paths, URLs, or base64-encoded strings (via either JSON or form data).
+Face verification, facial attribute analysis, vector representation and register, search & identify functions are covered in the API. The API accepts images as file uploads (via form data), or as exact image paths, URLs, or base64-encoded strings (via either JSON or form data).
 
 ```shell
 $ curl -X POST http://localhost:5005/represent \
@@ -305,6 +334,90 @@ $ curl -X POST http://localhost:5005/register \
 
 $ curl -X POST http://localhost:5005/search \
    -d '{"img":"img1.jpg", "model_name":"Facenet"}'
+
+$ curl -X POST http://localhost:5005/identify \
+   -d '{"img":"img1.jpg", "identity_id":"17", "model_name":"Facenet"}'
+```
+
+**gRPC API**
+
+DeepFace can be served over gRPC as well. It covers the same functions as the REST API, and its contract is defined in [`deepface.proto`](https://github.com/serengil/deepface/tree/master/deepface/api/proto/deepface.proto).
+
+```shell
+# install grpc dependencies
+$ pip install -e ".[grpc]"  # or pip install "deepface[grpc]"
+
+# generate stubs from proto file
+$ make grpc
+
+# run the grpc server
+$ make grpc-server
+```
+
+Images can be sent either as raw bytes of an image file, or as exact image paths, URLs or base64-encoded strings.
+<!--If `DEEPFACE_AUTH_TOKEN` is set, pass it as `metadata=[("authorization", "Bearer <token>")]` in each call.-->
+
+```python
+import grpc
+from google.protobuf.json_format import MessageToDict
+from deepface.api.proto import deepface_pb2, deepface_pb2_grpc
+
+stub = deepface_pb2_grpc.DeepFaceServiceStub(grpc.insecure_channel("localhost:50051"))
+
+with open("img1.jpg", "rb") as f:
+  img1 = deepface_pb2.Image(content=f.read())
+with open("img2.jpg", "rb") as f:
+  img2 = deepface_pb2.Image(content=f.read())
+
+response = stub.Verify(deepface_pb2.VerifyRequest(img1=img1, img2=img2))
+result = MessageToDict(response.result)
+```
+
+**MCP Server**
+
+DeepFace can be served as a [Model Context Protocol](https://modelcontextprotocol.io) server as well, so AI assistants such as Claude can verify, analyze, represent and find faces. Models are loaded on first use and stay in memory, so later calls skip the cold start.
+
+```shell
+# install mcp dependencies
+$ pip install -e ".[mcp]"  # or pip install "deepface[mcp]"
+
+# run the mcp server over stdio, as local clients launch it
+$ deepface-mcp
+
+# or serve it over http
+$ deepface-mcp --transport streamable-http --host 0.0.0.0 --port 8000
+```
+
+To use it in a local client such as Claude Desktop, add it to the client's mcp configuration:
+
+```json
+{
+  "mcpServers": {
+    "deepface": {
+      "command": "deepface-mcp"
+    }
+  }
+}
+```
+
+In Claude Code, `claude mcp add deepface -- deepface-mcp` does the same. Images can be passed as URLs, base64-encoded strings with or without the `data:image/...;base64,` prefix, or exact paths of files on the machine the server runs on.
+
+To build models on startup instead of on first use, list them in `DEEPFACE_FACE_RECOGNITION_MODELS` and `DEEPFACE_FACE_DETECTION_MODELS`, comma separated, as in the REST API.
+
+The server offers `verify`, `analyze`, `represent` and `find`, and `register`, `search`, `identify` and `build_index` for a database. As in the REST API, the database is configured with environment variables, so its credentials never pass through the assistant:
+
+```json
+{
+  "mcpServers": {
+    "deepface": {
+      "command": "deepface-mcp",
+      "env": {
+        "DEEPFACE_DATABASE_TYPE": "postgres",
+        "DEEPFACE_CONNECTION_DETAILS": "postgresql://user:password@localhost:5432/deepface"
+      }
+    }
+  }
+}
 ```
 
 **DeepFace Cloud** - [`Demo`](https://youtu.be/5o7ezk0MMqM)
@@ -347,7 +460,7 @@ If you do like this work, you can also support it financially on [Patreon](https
 Please cite deepface in your publications if it helps your research. Here is its BibTex entry:
 
 ```BibTeX
-@article{serengil2026boosted,
+@article{deepface,
   title     =  {Boosted LightFace: A Hybrid DNN and GBM Model for Boosted Facial Recognition},
   author    =  {Serengil, Sefik Ilkin and Ozpinar, Alper},
   journal   =  {Gazi University Journal of Science},
@@ -367,7 +480,7 @@ Also, if you use deepface in your GitHub projects, please add `deepface` in the 
 
 DeepFace is licensed under the MIT License - see [`LICENSE`](https://github.com/serengil/deepface/blob/master/LICENSE) for more details.
 
-DeepFace wraps some external face recognition models: [VGG-Face](http://www.robots.ox.ac.uk/~vgg/software/vgg_face/), [Facenet](https://github.com/davidsandberg/facenet/blob/master/LICENSE.md) (both 128d and 512d), [OpenFace](https://github.com/iwantooxxoox/Keras-OpenFace/blob/master/LICENSE), [DeepFace](https://github.com/swghosh/DeepFace), [DeepID](https://github.com/Ruoyiran/DeepID/blob/master/LICENSE.md), [ArcFace](https://github.com/leondgarse/Keras_insightface/blob/master/LICENSE), [Dlib](https://github.com/davisking/dlib/blob/master/dlib/LICENSE.txt), [SFace](https://github.com/opencv/opencv_zoo/blob/master/models/face_recognition_sface/LICENSE), [GhostFaceNet](https://github.com/HamadYA/GhostFaceNets/blob/main/LICENSE) and
-[Buffalo_L](https://github.com/deepinsight/insightface/blob/master/README.md). Besides, age, gender and race / ethnicity models were trained on the backbone of VGG-Face with transfer learning. Similarly, DeepFace wraps many face detectors: [OpenCv](https://github.com/opencv/opencv/blob/4.x/LICENSE), [Ssd](https://github.com/opencv/opencv/blob/master/LICENSE), [Dlib](https://github.com/davisking/dlib/blob/master/LICENSE.txt), [MtCnn](https://github.com/ipazc/mtcnn/blob/master/LICENSE), [Fast MtCnn](https://github.com/timesler/facenet-pytorch/blob/master/LICENSE.md), [RetinaFace](https://github.com/serengil/retinaface/blob/master/LICENSE), [MediaPipe](https://github.com/google/mediapipe/blob/master/LICENSE), [YuNet](https://github.com/ShiqiYu/libfacedetection/blob/master/LICENSE), [Yolo](https://github.com/ultralytics/ultralytics/blob/main/LICENSE) and [CenterFace](https://github.com/Star-Clouds/CenterFace/blob/master/LICENSE). Finally, DeepFace is optionally using [face anti spoofing](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing/blob/master/LICENSE) to determine the given images are real or fake. License types will be inherited when you intend to utilize those models. Please check the license types of those models for production purposes.
+DeepFace wraps face recognition models: [VGG-Face](http://www.robots.ox.ac.uk/~vgg/software/vgg_face/), [Facenet](https://github.com/davidsandberg/facenet/blob/master/LICENSE.md) (both 128d and 512d), [OpenFace](https://github.com/iwantooxxoox/Keras-OpenFace/blob/master/LICENSE), [DeepFace](https://github.com/swghosh/DeepFace), [DeepID](https://github.com/Ruoyiran/DeepID/blob/master/LICENSE.md), [ArcFace](https://github.com/leondgarse/Keras_insightface/blob/master/LICENSE), [Dlib](https://github.com/davisking/dlib/blob/master/dlib/LICENSE.txt), [SFace](https://github.com/opencv/opencv_zoo/blob/master/models/face_recognition_sface/LICENSE), [GhostFaceNet](https://github.com/HamadYA/GhostFaceNets/blob/main/LICENSE) and
+[Buffalo_L](https://github.com/deepinsight/insightface/blob/master/README.md); facial attribute analysis models: [age, gender](https://data.vision.ee.ethz.ch/cvl/rrothe/imdb-wiki/) and [race & ethnicity](https://github.com/joojs/fairface), trained on the backbone of [VGG-Face](http://www.robots.ox.ac.uk/~vgg/software/vgg_face/) with transfer learning, and [emotion](https://www.kaggle.com/datasets/msambare/fer2013); face detectors: [OpenCv](https://github.com/opencv/opencv/blob/4.x/LICENSE), [Ssd](https://github.com/opencv/opencv/blob/master/LICENSE), [Dlib](https://github.com/davisking/dlib/blob/master/LICENSE.txt), MtCnn ([TensorFlow](https://github.com/ipazc/mtcnn/blob/master/LICENSE), [PyTorch](https://github.com/timesler/facenet-pytorch/blob/master/LICENSE.md) and [ONNX](https://github.com/timesler/facenet-pytorch/blob/master/LICENSE.md) implementations), [RetinaFace](https://github.com/serengil/retinaface/blob/master/LICENSE), [MediaPipe](https://github.com/google/mediapipe/blob/master/LICENSE), [YuNet](https://github.com/ShiqiYu/libfacedetection/blob/master/LICENSE), Yolo ([PyTorch](https://github.com/ultralytics/ultralytics/blob/main/LICENSE) and [ONNX](https://github.com/ultralytics/ultralytics/blob/main/LICENSE) implementations, with face weights of [yolov8-face](https://github.com/derronqi/yolov8-face/blob/main/LICENSE) and [yolo-face](https://github.com/akanametov/yolo-face/blob/main/LICENSE)), [CenterFace](https://github.com/Star-Clouds/CenterFace/blob/master/LICENSE) and [SCRFD](https://github.com/deepinsight/insightface/blob/master/README.md); and face anti-spoofing models: [FasNet](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing/blob/master/LICENSE). License types will be inherited when you intend to utilize those models. Please check the license types of those models and their training datasets for production purposes.
 
 DeepFace [logo](https://thenounproject.com/term/face-recognition/2965879/) is created by [Adrien Coquet](https://thenounproject.com/coquet_adrien/) and it is licensed under [Creative Commons: By Attribution 3.0 License](https://creativecommons.org/licenses/by/3.0/).

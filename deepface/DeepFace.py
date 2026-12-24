@@ -1,8 +1,19 @@
 # common dependencies
 import os
 import warnings
-import logging
-from typing import Any, Dict, IO, List, Union, Optional, Sequence, Tuple, cast
+from typing import (
+    Any,
+    Dict,
+    IO,
+    List,
+    Union,
+    Optional,
+    Sequence,
+    Tuple,
+    cast,
+    Callable,
+    TYPE_CHECKING,
+)
 
 # this has to be set before importing tensorflow
 os.environ["TF_USE_LEGACY_KERAS"] = "1"
@@ -11,13 +22,9 @@ os.environ["TF_USE_LEGACY_KERAS"] = "1"
 
 # 3rd party dependencies
 from numpy.typing import NDArray
-import pandas as pd
-import tensorflow as tf
-from lightphe import LightPHE
-from lightdsa import LightDSA
 
 # package dependencies
-from deepface.commons import package_utils, folder_utils
+from deepface.commons import backend_utils, package_utils, folder_utils
 from deepface.commons.logger import Logger
 from deepface.modules import (
     modeling,
@@ -32,19 +39,27 @@ from deepface.modules import (
 )
 from deepface import __version__
 
+if TYPE_CHECKING:
+    import pandas as pd
+
+
 logger = Logger()
 
 # -----------------------------------
 # configurations for dependencies
 
-# users should install tf_keras package if they are using tf 2.16 or later versions
-package_utils.validate_for_keras3()
-
 warnings.filterwarnings("ignore")
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
-tf_version = package_utils.get_tf_major_version()
-if tf_version == 2:
-    tf.get_logger().setLevel(logging.ERROR)
+
+# deepface runs on tensorflow, pytorch or onnxruntime, and it does not import the ones it
+# does not run on. see deepface.commons.backend_utils for the way that is decided.
+backend_engine = backend_utils.get_backend_engine()
+logger.debug(f"deepface will run on {backend_engine}")
+
+if backend_engine == backend_utils.TENSORFLOW:
+    # users should install tf_keras package if they are using tf 2.16 or later versions
+    package_utils.validate_for_keras3()
+    package_utils.configure_tensorflow_logging()
 # -----------------------------------
 
 # create required folders if necessary to store model weights
@@ -62,7 +77,7 @@ def build_model(model_name: str, task: str = "facial_recognition") -> Any:
             - opencv, mtcnn, ssd, dlib, retinaface, mediapipe,
                 yolov8n, yolov8m, yolov8l, yolov11n, yolov11s, yolov11m,
                 yolov11l, yolov12n, yolov12s, yolov12m, yolov12l,
-                yunet, fastmtcnn or centerface for face detectors
+                yunet, centerface or scrfd for face detectors
             - Fasnet for spoofing
         task (str): facial_recognition, facial_attribute, face_detector, spoofing
             default is facial_recognition
@@ -77,7 +92,7 @@ def verify(
     img2_path: Union[str, NDArray[Any], IO[bytes], List[float]],
     model_name: str = "VGG-Face",
     detector_backend: str = "opencv",
-    distance_metric: str = "cosine",
+    distance_metric: Union[str, Callable] = "cosine", # type: ignore[type-arg]
     enforce_detection: bool = True,
     align: bool = True,
     expand_percentage: int = 0,
@@ -105,10 +120,12 @@ def verify(
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8n', 'yolov8m', 'yolov8l', 'yolov11n',
             'yolov11s', 'yolov11m', 'yolov11l', 'yolov12n', 'yolov12s', 'yolov12m', 'yolov12l',
-            'centerface' or 'skip' (default is opencv).
+            'centerface', 'scrfd' or 'skip' (default is opencv).
 
-        distance_metric (string): Metric for measuring similarity. Options: 'cosine',
-            'euclidean', 'euclidean_l2', 'angular' (default is cosine).
+        distance_metric (string or callable): Metric for measuring similarity. Options:
+            'cosine', 'euclidean', 'euclidean_l2', 'angular' (default is cosine).
+            A custom callable receives two 1D NumPy arrays and returns a scalar distance.
+            An explicit threshold is required when using a custom callable.
 
         enforce_detection (boolean): If no face is detected in an image, raise an exception.
             Set to False to avoid the exception for low-resolution images (default is True).
@@ -201,10 +218,7 @@ def analyze(
 
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8', 'yolov11n',  'yolov11s', 'yolov11m',
-            'centerface' or 'skip' (default is opencv).
-
-        distance_metric (string): Metric for measuring similarity. Options: 'cosine',
-            'euclidean', 'euclidean_l2', 'angular' (default is cosine).
+            'centerface', 'scrfd' or 'skip' (default is opencv).
 
         align (boolean): Perform alignment based on the eye positions (default is True).
 
@@ -282,7 +296,7 @@ def find(
     img_path: Union[str, NDArray[Any], IO[bytes]],
     db_path: str,
     model_name: str = "VGG-Face",
-    distance_metric: str = "cosine",
+    distance_metric: Union[str, Callable] = "cosine", # type: ignore[type-arg]
     enforce_detection: bool = True,
     detector_backend: str = "opencv",
     align: bool = True,
@@ -294,9 +308,9 @@ def find(
     silent: bool = False,
     refresh_database: bool = True,
     anti_spoofing: bool = False,
-    batched: bool = False,
-    credentials: Optional[Union[LightDSA, Dict[str, Any]]] = None,
-) -> Union[List[pd.DataFrame], List[List[Dict[str, Any]]]]:
+    datastore_format: str = "npz",
+    return_type: Optional[str] = None,
+) -> Union[List["pd.DataFrame"], List[List[Dict[str, Any]]]]:
     """
     Identify individuals in a database. This is a stateful facial recognition function.
         Use search function to do it in a stateless way.
@@ -307,20 +321,31 @@ def find(
             faces, the result will include information for each detected face.
 
         db_path (string): Path to the folder containing image files. All detected faces
-            in the database will be considered in the decision-making process.
+            in the database will be considered in the decision-making process. Besides a local
+            folder, it can be an S3 location (s3://bucket/prefix) or an FTP location
+            (ftp://user:password@host:port/path). The representations datastore is stored
+            in the same location. S3 credentials and endpoint are resolved by boto3, e.g. with
+            AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_ENDPOINT_URL environment variables.
 
         model_name (str): Model for face recognition. Options: VGG-Face, Facenet, Facenet512,
             OpenFace, DeepFace, DeepID, Dlib, ArcFace, SFace and GhostFaceNet (default is VGG-Face).
 
-        distance_metric (string): Metric for measuring similarity. Options: 'cosine',
-            'euclidean', 'euclidean_l2', 'angular' (default is cosine).
+        distance_metric (string or callable): Metric for measuring similarity. Options:
+            'cosine', 'euclidean', 'euclidean_l2', 'angular' (default is cosine).
+            With return_type='pandas', a custom callable receives two 1D NumPy arrays and
+            returns a scalar distance. With return_type='dict', it receives gallery embeddings
+            of shape (N, D) first and query embeddings of shape (M, D) second, and must
+            return a distance matrix of shape (M, N). Rows correspond to query faces;
+            columns correspond to gallery entries. Scalar-only callables such as
+            scipy.spatial.distance.euclidean require return_type='pandas'. An explicit threshold
+            is required for custom callables, as they have no pre-tuned threshold.
 
         enforce_detection (boolean): If no face is detected in an image, raise an exception.
             Set to False to avoid the exception for low-resolution images (default is True).
 
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8', 'yolov11n', 'yolov11s', 'yolov11m',
-            'centerface' or 'skip' (default is opencv).
+            'centerface', 'scrfd' or 'skip' (default is opencv).
 
         align (boolean): Perform alignment based on the eye positions (default is True).
 
@@ -344,37 +369,33 @@ def find(
         silent (boolean): Suppress or allow some log messages for a quieter analysis process
             (default is False).
 
-        refresh_database (boolean): Synchronizes the images representation (pkl) file with the
+        refresh_database (boolean): Synchronizes the images representation datastore file with the
             directory/db files, if set to false, it will ignore any file changes inside the db_path
             (default is True).
 
         anti_spoofing (boolean): Flag to enable anti spoofing (default is False).
 
-        credentials (LightDSA or dict): public - private key pair. This will be used to sign
-            and verify the integrity of the datastore pickle file. Since pickle files are not safe
-            to load from untrusted sources, signing helps detect tampering and prevents loading a
-            modified datastore that could execute arbitrary code.
+        datastore_format (str): File format of the representations datastore stored in
+            db_path. Options: npz, feather, parquet (default is npz).
+            feather and parquet require pyarrow to be installed.
 
-            ```
-            from lightdsa import LightDSA
-            cs = LightDSA(algorithm_name = "eddsa")
-            DeepFace.find(..., credentials=cs)
-            # DeepFace.find(..., credentials={**cs.dsa.keys, "algorithm_name": cs.algorithm_name})
-            ```
-
-            See LightDSA repo for more details: https://github.com/serengil/LightDSA
+        return_type (str): Type of the returned results. Options: 'pandas' returns a list of
+            pandas dataframes, 'dict' returns a list of list of dicts. Default is 'pandas'
+            if pandas is installed, otherwise 'dict'. Setting it to 'pandas' requires
+            pandas to be installed.
+            'dict' is optimized for large databases and source images with many faces.
 
     Returns:
         results (List[pd.DataFrame] or List[List[Dict[str, Any]]]):
-            A list of pandas dataframes (if `batched=False`) or
-            a list of dicts (if `batched=True`).
+            A list of pandas dataframes (if `return_type='pandas'`) or
+            a list of list of dicts (if `return_type='dict'`).
             Each dataframe or dict corresponds to the identity information for
             an individual detected in the source image.
 
             Note: If you have a large database and/or a source photo with many faces,
-            use `batched=True`, as it is optimized for large batch processing.
-            Please pay attention that when using `batched=True`, the function returns
-            a list of dicts (not a list of DataFrames),
+            use `return_type='dict'`, as it is optimized for large batch processing.
+            Please pay attention that when using `return_type='dict'`, the function returns
+            a list of list of dicts (not a list of DataFrames),
             but with the same keys as the columns in the DataFrame.
 
             The DataFrame columns or dict keys include:
@@ -395,6 +416,27 @@ def find(
             - 'confidence': Confidence score indicating the likelihood that the images
                     represent the same person. The score is between 0 and 100, where higher values
                     indicate greater confidence in the verification result.
+
+    Example:
+        A custom Euclidean callback that supports both scalar and batched inputs:
+
+        ```python
+        import numpy as np
+        from deepface import DeepFace
+
+        def custom_euclidean(alpha, beta):
+            if alpha.ndim == 1 and beta.ndim == 1:
+                return np.linalg.norm(alpha - beta)
+            return np.linalg.norm(beta[:, None, :] - alpha[None, :, :], axis=2)
+
+        results = DeepFace.find(
+            img_path="img1.jpg",
+            db_path="C:/my_db",
+            distance_metric=custom_euclidean,
+            threshold=10.0,  # Choose a threshold appropriate to your metric and application.
+            return_type="dict",
+        )
+        ```
     """
     return recognition.find(
         img_path=img_path,
@@ -412,8 +454,8 @@ def find(
         silent=silent,
         refresh_database=refresh_database,
         anti_spoofing=anti_spoofing,
-        batched=batched,
-        credentials=credentials,
+        datastore_format=datastore_format,
+        return_type=return_type,
     )
 
 
@@ -430,7 +472,6 @@ def represent(
     l2_normalize: bool = False,
     minmax_normalize: bool = False,
     return_face: bool = False,
-    cryptosystem: Optional[LightPHE] = None,
 ) -> Union[List[Dict[str, Any]], List[List[Dict[str, Any]]]]:
     """
     Represent facial images as multi-dimensional vector embeddings.
@@ -454,7 +495,7 @@ def represent(
 
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8', 'yolov11n', 'yolov11s', 'yolov11m',
-            'centerface' or 'skip' (default is opencv).
+            'centerface', 'scrfd' or 'skip' (default is opencv).
 
         align (boolean): Perform alignment based on the eye positions (default is True).
 
@@ -477,12 +518,6 @@ def represent(
         return_face (bool): If True, the detected face images will also be returned along
             with embeddings. Default is False.
 
-        cryptosystem (LightPHE): An instance of a partially homomorphic encryption system
-            to encrypt the output embeddings. If provided, the embeddings will be encrypted
-            using the specified cryptosystem. Then, you will be able to perform homomorphic
-            operations on the encrypted embeddings without decrypting them first.
-            Check out the repo to find out more: https://github.com/serengil/lightphe
-
     Returns:
         results (List[Dict[str, Any]] or List[Dict[str, Any]]): A list of dictionaries.
             Result type becomes List of List of Dict if batch input passed.
@@ -499,9 +534,6 @@ def represent(
 
         - face_confidence (float): Confidence score of face detection. If `detector_backend` is set
             to 'skip', the confidence will be 0 and is nonsensical.
-
-        - encrypted_embedding (List[Any]): Encrypted multidimensional vector representing
-            facial features. This field is included only if a `cryptosystem` is provided.
     """
     return representation.represent(
         img_path=img_path,
@@ -516,7 +548,6 @@ def represent(
         l2_normalize=l2_normalize,
         minmax_normalize=minmax_normalize,
         return_face=return_face,
-        cryptosystem=cryptosystem,
     )
 
 
@@ -545,7 +576,7 @@ def stream(
 
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8', 'yolov11n', 'yolov11s', 'yolov11m',
-            'centerface' or 'skip' (default is opencv).
+            'centerface', 'scrfd' or 'skip' (default is opencv).
 
         distance_metric (string): Metric for measuring similarity. Options: 'cosine',
             'euclidean', 'euclidean_l2', 'angular' (default is cosine).
@@ -609,7 +640,7 @@ def extract_faces(
 
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8', 'yolov11n', 'yolov11s', 'yolov11m',
-            'centerface' or 'skip' (default is opencv).
+            'centerface', 'scrfd' or 'skip' (default is opencv).
 
         enforce_detection (boolean): If no face is detected in an image, raise an exception.
             Set to False to avoid the exception for low-resolution images (default is True).
@@ -666,7 +697,13 @@ def cli() -> None:
     """
     command line interface function will be offered in this block
     """
-    import fire
+    try:
+        import fire  # pylint: disable=import-error
+    except ImportError as import_err:
+        raise ImportError(
+            "fire is required to use deepface from the command line. "
+            'Please run `pip install "deepface[cli]"` to install it.'
+        ) from import_err
 
     fire.Fire()
 
@@ -693,7 +730,7 @@ def detectFace(
 
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8', 'yolov11n', 'yolov11s', 'yolov11m',
-            'centerface' or 'skip' (default is opencv).
+            'centerface', 'scrfd' or 'skip' (default is opencv).
 
         enforce_detection (boolean): If no face is detected in an image, raise an exception.
             Set to False to avoid the exception for low-resolution images (default is True).
@@ -750,7 +787,7 @@ def register(
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8n', 'yolov8m', 'yolov8l', 'yolov11n',
             'yolov11s', 'yolov11m', 'yolov11l', 'yolov12n', 'yolov12s', 'yolov12m', 'yolov12l',
-            'centerface' or 'skip' (default is opencv).
+            'centerface', 'scrfd' or 'skip' (default is opencv).
         enforce_detection (boolean): If no face is detected in an image, raise an exception.
             Set to False to avoid the exception for low-resolution images (default is True).
         align (bool): Flag to enable face alignment (default is True).
@@ -760,7 +797,8 @@ def register(
             Options: base, raw, Facenet, Facenet2018, VGGFace, VGGFace2, ArcFace (default is base).
         anti_spoofing (boolean): Flag to enable anti spoofing (default is False).
         database_type (str): Type of database to register identities. Options: 'postgres', 'mongo',
-            'weaviate', 'neo4j', 'pgvector', 'pinecone', 'milvus', 'qdrant' (default is 'postgres').
+            'weaviate', 'neo4j', 'pgvector', 'pinecone', 'milvus', 'qdrant', 'sqlite', 'oracle',
+            'mssql', 'db2', 'redis', 'cassandra', 'mysql' (default is 'postgres').
         connection_details (dict or str): Connection details for the database.
         connection (Any): Existing database connection object. If provided, this connection
             will be used instead of creating a new one.
@@ -775,6 +813,17 @@ def register(
             - DEEPFACE_PINECONE_API_KEY
             - DEEPFACE_MILVUS_URI
             - DEEPFACE_QDRANT_URI
+            - DEEPFACE_SQLITE_PATH
+            - DEEPFACE_ORACLE_URI
+            - DEEPFACE_MSSQL_URI
+            - DEEPFACE_DB2_URI
+            - DEEPFACE_REDIS_URI
+            - DEEPFACE_CASSANDRA_URI
+            - DEEPFACE_MYSQL_URI
+
+        Note:
+            For graph databases (neo4j), age, gender, emotion and race of each face are
+            also predicted and stored as properties of the face.
     Returns:
         result (dict): A dictionary containing registration results with following keys.
             - inserted (int): Number of embeddings successfully registered to the database.
@@ -813,7 +862,8 @@ def search(
     connection_details: Optional[Union[Dict[str, Any], str]] = None,
     connection: Any = None,
     search_method: str = "exact",
-) -> List[pd.DataFrame]:
+    return_type: Optional[str] = None,
+) -> Union[List["pd.DataFrame"], List[List[Dict[str, Any]]]]:
     """
     Search for identities in database for face recognition. This is a stateless facial
         recognition function. Use find function to do it in a stateful way.
@@ -827,7 +877,7 @@ def search(
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8n', 'yolov8m', 'yolov8l', 'yolov11n',
             'yolov11s', 'yolov11m', 'yolov11l', 'yolov12n', 'yolov12s', 'yolov12m', 'yolov12l',
-            'centerface' or 'skip' (default is opencv).
+            'centerface', 'scrfd' or 'skip' (default is opencv).
         distance_metric (string): Metric for measuring similarity. Options: 'cosine',
             'euclidean', 'angular' (default is cosine).
         enforce_detection (boolean): If no face is detected in an image, raise an exception.
@@ -845,8 +895,13 @@ def search(
             If not specified, all faces within the threshold will be returned (default is None).
         search_method (str): Method to use for searching identities. Options: 'exact', 'ann'.
             To use ann search, you must run build_index function first to create the index.
+        return_type (str): Type of the returned results. Options: 'pandas' returns a list of
+            pandas dataframes, 'dict' returns a list of list of dicts. Default is 'pandas'
+            if pandas is installed, otherwise 'dict'. Setting it to 'pandas' requires
+            pandas to be installed.
         database_type (str): Type of database to search identities. Options: 'postgres', 'mongo',
-            'weaviate', 'neo4j', 'pgvector', 'pinecone', 'milvus', 'qdrant' (default is 'postgres').
+            'weaviate', 'neo4j', 'pgvector', 'pinecone', 'milvus', 'qdrant', 'sqlite', 'oracle',
+            'mssql', 'db2', 'redis', 'cassandra', 'mysql' (default is 'postgres').
         connection_details (dict or str): Connection details for the database.
         connection (Any): Existing database connection object. If provided, this connection
             will be used instead of creating a new one.
@@ -861,8 +916,15 @@ def search(
             - DEEPFACE_PINECONE_API_KEY
             - DEEPFACE_MILVUS_URI
             - DEEPFACE_QDRANT_URI
+            - DEEPFACE_SQLITE_PATH
+            - DEEPFACE_ORACLE_URI
+            - DEEPFACE_MSSQL_URI
+            - DEEPFACE_DB2_URI
+            - DEEPFACE_REDIS_URI
+            - DEEPFACE_CASSANDRA_URI
+            - DEEPFACE_MYSQL_URI
     Returns:
-        results (List[pd.DataFrame]):
+        results (List[pd.DataFrame] or List[List[Dict[str, Any]]]):
             A list of pandas dataframes or a list of dicts. Each dataframe or dict corresponds
                 to the identity information for an individual detected in the source image.
 
@@ -903,6 +965,129 @@ def search(
         connection_details=connection_details,
         connection=connection,
         search_method=search_method,
+        return_type=return_type,
+    )
+
+
+def identify(
+    img: Union[str, NDArray[Any], IO[bytes]],
+    identity_id: Union[str, int],
+    model_name: str = "VGG-Face",
+    detector_backend: str = "opencv",
+    distance_metric: str = "cosine",
+    enforce_detection: bool = True,
+    align: bool = True,
+    l2_normalize: bool = False,
+    expand_percentage: int = 0,
+    normalization: str = "base",
+    anti_spoofing: bool = False,
+    database_type: str = "postgres",
+    connection_details: Optional[Union[Dict[str, Any], str]] = None,
+    connection: Any = None,
+) -> Dict[str, Any]:
+    """
+    Verify given image against a single identity registered in the database.
+
+    While search function compares the given image against all identities in the database
+        in O(n), this function pulls the embedding of the given id only and compares the
+        given image against that identity in O(1).
+
+    Args:
+        img (str or np.ndarray or IO[bytes]): The exact path to the image, a numpy array
+            in BGR format, a file object that supports at least `.read` and is opened in binary
+            mode, or a base64 encoded image. This must be a single image, batch of images is
+            not allowed. That single image may still have many faces, then the closest face
+            to the given identity is used.
+        identity_id (str or int): ID of the embedding record in the database to compare
+            the given image against. IDs are returned by the search function.
+        model_name (str): Model for face recognition. Options: VGG-Face, Facenet, Facenet512,
+            OpenFace, DeepFace, DeepID, Dlib, ArcFace, SFace and GhostFaceNet (default is VGG-Face).
+        detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
+            'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8n', 'yolov8m', 'yolov8l', 'yolov11n',
+            'yolov11s', 'yolov11m', 'yolov11l', 'yolov12n', 'yolov12s', 'yolov12m', 'yolov12l',
+            'centerface', 'scrfd' or 'skip' (default is opencv).
+        distance_metric (string): Metric for measuring similarity. Options: 'cosine',
+            'euclidean', 'euclidean_l2', 'angular' (default is cosine).
+        enforce_detection (boolean): If no face is detected in an image, raise an exception.
+            Set to False to avoid the exception for low-resolution images (default is True).
+        align (bool): Flag to enable face alignment (default is True).
+        l2_normalize (bool): Flag to enable L2 normalization (unit vector normalization)
+        expand_percentage (int): expand detected facial area with a percentage (default is 0).
+        normalization (string): Normalize the input image before feeding it to the model.
+            Options: base, raw, Facenet, Facenet2018, VGGFace, VGGFace2, ArcFace (default is base).
+        anti_spoofing (boolean): Flag to enable anti spoofing (default is False).
+        database_type (str): Type of database storing the identities. Options: 'postgres',
+            'mongo', 'weaviate', 'neo4j', 'pgvector', 'pinecone', 'milvus', 'qdrant', 'sqlite',
+            'oracle', 'mssql', 'db2', 'redis', 'cassandra', 'mysql'
+            (default is 'postgres').
+        connection_details (dict or str): Connection details for the database.
+        connection (Any): Existing database connection object. If provided, this connection
+            will be used instead of creating a new one.
+
+        Note:
+            Instead of providing `connection` or `connection_details`, database connection
+            information can be supplied via environment variables:
+            - DEEPFACE_POSTGRES_URI
+            - DEEPFACE_MONGO_URI
+            - DEEPFACE_WEAVIATE_URI
+            - DEEPFACE_NEO4J_URI
+            - DEEPFACE_PINECONE_API_KEY
+            - DEEPFACE_MILVUS_URI
+            - DEEPFACE_QDRANT_URI
+            - DEEPFACE_SQLITE_PATH
+            - DEEPFACE_ORACLE_URI
+            - DEEPFACE_MSSQL_URI
+            - DEEPFACE_DB2_URI
+            - DEEPFACE_REDIS_URI
+            - DEEPFACE_CASSANDRA_URI
+            - DEEPFACE_MYSQL_URI
+    Returns:
+        result (dict): A dictionary containing verification results.
+
+        - 'verified' (bool): Indicates whether the given image and the identity in the database
+            represent the same person (True) or different persons (False).
+
+        - 'distance' (float): The distance measure between the face vectors.
+            A lower distance indicates higher similarity.
+
+        - 'threshold' (float): The maximum threshold used for verification.
+            If the distance is below this threshold, the images are considered a match.
+
+        - 'confidence' (float): Confidence score indicating the likelihood that the images
+            represent the same person. The score is between 0 and 100, where higher values
+            indicate greater confidence in the verification result.
+
+        - 'model' (str): The chosen face recognition model.
+
+        - 'detector_backend' (str): The chosen face detector backend.
+
+        - 'similarity_metric' (str): The chosen similarity metric for measuring distances.
+
+        - 'id': ID of the identity in the database.
+
+        - 'img_name' (str): Name of the image file of the identity in the database.
+
+        - 'facial_areas' (dict): Rectangular regions of interest for faces.
+            - 'img1': region of interest for the given image.
+            - 'img2': None, because facial area of the identity is not stored in database.
+
+        - 'time' (float): Time taken for the identification process in seconds.
+    """
+    return datastore.identify(
+        img=img,
+        identity_id=identity_id,
+        model_name=model_name,
+        detector_backend=detector_backend,
+        distance_metric=distance_metric,
+        enforce_detection=enforce_detection,
+        align=align,
+        l2_normalize=l2_normalize,
+        expand_percentage=expand_percentage,
+        normalization=normalization,
+        anti_spoofing=anti_spoofing,
+        database_type=database_type,
+        connection_details=connection_details,
+        connection=connection,
     )
 
 
@@ -933,13 +1118,14 @@ def build_index(
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8n', 'yolov8m', 'yolov8l', 'yolov11n',
             'yolov11s', 'yolov11m', 'yolov11l', 'yolov12n', 'yolov12s', 'yolov12m', 'yolov12l',
-            'centerface' or 'skip' (default is opencv).
+            'centerface', 'scrfd' or 'skip' (default is opencv).
         align (bool): Flag to enable face alignment (default is True).
         l2_normalize (bool): Flag to enable L2 normalization (unit vector normalization)
         max_neighbors_per_node (int): Maximum number of neighbors per node in the index
             (default is 32).
         database_type (str): Type of database to build index. Options: 'postgres', 'mongo',
-            'weaviate', 'neo4j', 'pgvector', 'pinecone', 'milvus', 'qdrant' (default is 'postgres').
+            'weaviate', 'neo4j', 'pgvector', 'pinecone', 'milvus', 'qdrant', 'sqlite', 'oracle',
+            'mssql', 'db2', 'redis', 'cassandra', 'mysql' (default is 'postgres').
         connection (Any): Existing database connection object. If provided, this connection
             will be used instead of creating a new one.
         connection_details (dict or str): Connection details for the database.
@@ -954,6 +1140,13 @@ def build_index(
             - DEEPFACE_PINECONE_API_KEY
             - DEEPFACE_MILVUS_URI
             - DEEPFACE_QDRANT_URI
+            - DEEPFACE_SQLITE_PATH
+            - DEEPFACE_ORACLE_URI
+            - DEEPFACE_MSSQL_URI
+            - DEEPFACE_DB2_URI
+            - DEEPFACE_REDIS_URI
+            - DEEPFACE_CASSANDRA_URI
+            - DEEPFACE_MYSQL_URI
     """
     return datastore.build_index(
         model_name=model_name,

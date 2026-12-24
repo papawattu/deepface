@@ -1,5 +1,6 @@
 # built-in dependencies
 import base64
+from importlib.metadata import version as package_version
 import os
 import shutil
 import unittest
@@ -8,14 +9,19 @@ from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
 # 3rd party dependencies
-import flask
 import gdown
 import numpy as np
-import werkzeug
-from flask import Flask
+import pytest
 from packaging import version
 
+# the api is an optional extra, skip these tests when it is not installed
+pytest.importorskip("flask", reason="the api extra is not installed")
+pytest.importorskip("flask_cors", reason="the api extra is not installed")
+
+from flask import Flask  # pylint: disable=wrong-import-position
+
 # project dependencies
+# pylint: disable=wrong-import-position
 from deepface.api.src.app import create_app
 from deepface.api.src.modules.core import routes
 from deepface.commons.logger import Logger
@@ -117,7 +123,7 @@ class TestApiFunctions(unittest.TestCase):
                 "utf8"
             )
 
-        data = {"model_name": "Facenet", "detector_backend": "mtcnn", "img": encoded_string}
+        data = {"model_name": "Facenet", "detector_backend": "retinaface", "img": encoded_string}
 
         response = self.app.post("/represent", json=data)
         assert response.status_code == 200
@@ -138,7 +144,7 @@ class TestApiFunctions(unittest.TestCase):
     def test_represent_url(self):
         data = {
             "model_name": "Facenet",
-            "detector_backend": "mtcnn",
+            "detector_backend": "retinaface",
             "img": "https://github.com/serengil/deepface/blob/master/tests/unit/dataset/couple.jpg?raw=true",
         }
 
@@ -469,6 +475,7 @@ class TestTokenValidation(unittest.TestCase):
             ("/register", {"img": "dataset/img1.jpg"}),
             ("/build/index", {}),
             ("/search", {"img": "dataset/img1.jpg"}),
+            ("/identify", {"img": "dataset/img1.jpg", "identity_id": "1"}),
         ]
 
     def test_missing_token(self):
@@ -485,6 +492,7 @@ class TestTokenValidation(unittest.TestCase):
             assert response.status_code == 401
             logger.info(f"✅ invalid bearer token test for {endpoint} is done")
 
+    @patch("deepface.api.src.modules.core.service.identify")
     @patch("deepface.api.src.modules.core.service.build_index")
     @patch("deepface.api.src.modules.core.service.search")
     @patch("deepface.api.src.modules.core.service.register")
@@ -499,6 +507,7 @@ class TestTokenValidation(unittest.TestCase):
         mock_register,
         mock_search,
         mock_build_index,
+        mock_identify,
     ):
         mock_verify.return_value = ({"verified": True}, 200)
         mock_analyze.return_value = ({"results": []}, 200)
@@ -506,6 +515,7 @@ class TestTokenValidation(unittest.TestCase):
         mock_register.return_value = ({"inserted": 1}, 200)
         mock_search.return_value = ({"results": []}, 200)
         mock_build_index.return_value = ({"message": "Index built successfully"}, 200)
+        mock_identify.return_value = ({"verified": True}, 200)
 
         for endpoint, data in self.payloads:
             response = self.app.post(
@@ -542,6 +552,11 @@ class TestConnectionStringFailedValidation(unittest.TestCase):
         assert response.status_code == 500
         logger.info("✅ invalid connection string test for /search is done")
 
+    def test_identify(self):
+        response = self.app.post("/identify", json={})
+        assert response.status_code == 500
+        logger.info("✅ invalid connection string test for /identify is done")
+
 
 class TestConnectionStringSucceddedValidation(unittest.TestCase):
     @patch.dict(os.environ, {"DEEPFACE_CONNECTION_DETAILS": "some_connection_string"})
@@ -549,14 +564,17 @@ class TestConnectionStringSucceddedValidation(unittest.TestCase):
         self.patcher_register = patch("deepface.api.src.modules.core.service.register")
         self.patcher_search = patch("deepface.api.src.modules.core.service.search")
         self.patcher_build_index = patch("deepface.api.src.modules.core.service.build_index")
+        self.patcher_identify = patch("deepface.api.src.modules.core.service.identify")
 
         self.mock_register = self.patcher_register.start()
         self.mock_search = self.patcher_search.start()
         self.mock_build_index = self.patcher_build_index.start()
+        self.mock_identify = self.patcher_identify.start()
 
         self.mock_register.return_value = ({"inserted": 1}, 200)
         self.mock_search.return_value = ({"results": []}, 200)
         self.mock_build_index.return_value = ({"message": "Index built successfully"}, 200)
+        self.mock_identify.return_value = ({"verified": True}, 200)
 
         app = create_app()
         app.config["DEBUG"] = True
@@ -567,6 +585,7 @@ class TestConnectionStringSucceddedValidation(unittest.TestCase):
         self.patcher_register.stop()
         self.patcher_search.stop()
         self.patcher_build_index.stop()
+        self.patcher_identify.stop()
 
     def test_register(self):
         response = self.app.post("/register", json={"img": "dataset/img1.jpg"})
@@ -582,6 +601,47 @@ class TestConnectionStringSucceddedValidation(unittest.TestCase):
         response = self.app.post("/search", json={"img": "dataset/img1.jpg"})
         assert response.status_code == 200, response.data
         logger.info("✅ successful connection string test for /search is done")
+
+    def test_identify(self):
+        response = self.app.post(
+            "/identify",
+            json={"img": "dataset/img1.jpg", "identity_id": 17, "model_name": "Facenet"},
+        )
+        assert response.status_code == 200, response.data
+
+        kwargs = self.mock_identify.call_args.kwargs
+        assert kwargs["img"] == "dataset/img1.jpg"
+        assert kwargs["identity_id"] == 17
+        assert kwargs["model_name"] == "Facenet"
+        assert kwargs["database_type"] == "postgres"
+        assert kwargs["connection_details"] == "some_connection_string"
+        logger.info("✅ successful connection string test for /identify is done")
+
+    def test_identify_with_form_data(self):
+        with open("dataset/img1.jpg", "rb") as f:
+            response = self.app.post(
+                "/identify",
+                data={"img": (f, "img1.jpg"), "identity_id": "17", "align": "false"},
+                content_type="multipart/form-data",
+            )
+        assert response.status_code == 200, response.data
+
+        kwargs = self.mock_identify.call_args.kwargs
+        assert isinstance(kwargs["img"], np.ndarray)
+        assert kwargs["identity_id"] == "17"
+        assert kwargs["align"] is False
+        logger.info("✅ /identify accepts form data with a file upload")
+
+    def test_identify_requires_identity_id(self):
+        for payload in [
+            {"img": "dataset/img1.jpg"},
+            {"img": "dataset/img1.jpg", "identity_id": ""},
+        ]:
+            response = self.app.post("/identify", json=payload)
+            assert response.status_code == 400, response.data
+            assert "identity_id" in response.json["exception"]
+        self.mock_identify.assert_not_called()
+        logger.info("✅ /identify requires identity_id")
 
 
 def download_test_images(url: str):
@@ -601,8 +661,9 @@ def is_form_data_file_testable() -> bool:
     Returns:
         is_form_data_file_testable (bool)
     """
-    flask_version = version.parse(flask.__version__)
-    werkzeus_version = version.parse(werkzeug.__version__)
+    # werkzeug 3 removed __version__, and flask 3.1 deprecated it
+    flask_version = version.parse(package_version("flask"))
+    werkzeus_version = version.parse(package_version("werkzeug"))
     threshold_version = version.parse("2.0.2")
     is_testable = flask_version <= threshold_version and werkzeus_version <= threshold_version
     if is_testable is False:
@@ -663,3 +724,40 @@ def test_landmarks_are_raw_python_types(monkeypatch):
             assert all(isinstance(coord, int) for coord in value)
         else:
             assert isinstance(value, int)
+
+
+def test_numpy_types_in_response_are_serializable(monkeypatch):
+    from deepface.api.src.modules.core import service
+
+    fake_result = {
+        "verified": np.bool_(True),
+        "distance": np.float32(0.25),
+        "threshold": np.float64(0.68),
+        "facial_areas": {"img1": {"x": np.int64(10), "left_eye": (np.int32(1), np.int32(2))}},
+        "embedding": np.array([0.1, 0.2], dtype=np.float32),
+    }
+    monkeypatch.setattr(service.DeepFace, "verify", lambda **kwargs: fake_result)
+
+    app = create_app()
+    app.config["TESTING"] = True
+    client = app.test_client()
+    response = client.post(
+        "/verify",
+        json={"img1": "dataset/img1.jpg", "img2": "dataset/img2.jpg"},
+    )
+
+    assert response.status_code == 200
+    result = response.json
+    assert result["verified"] is True
+    assert abs(result["distance"] - 0.25) < 1e-6
+    assert result["facial_areas"]["img1"]["x"] == 10
+    assert result["facial_areas"]["img1"]["left_eye"] == [1, 2]
+    assert len(result["embedding"]) == 2
+
+    native = service.to_native(fake_result)
+    assert type(native["distance"]) is float
+    assert type(native["facial_areas"]["img1"]["x"]) is int
+    assert type(native["embedding"]) is list
+    left_eye = native["facial_areas"]["img1"]["left_eye"]
+    assert left_eye == (1, 2)
+    assert all(type(coord) is int for coord in left_eye)

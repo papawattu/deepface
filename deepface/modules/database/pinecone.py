@@ -4,6 +4,7 @@ import json
 import hashlib
 import struct
 import math
+import re
 from typing import Any, Dict, Optional, List, Union
 
 # project dependencies
@@ -180,6 +181,51 @@ class PineconeClient(Database):
             )
         return out
 
+    def fetch_embedding(
+        self,
+        identity_id: Union[str, int],
+        model_name: str = "VGG-Face",
+        detector_backend: str = "opencv",
+        aligned: bool = True,
+        l2_normalized: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Fetch a single embedding record with its vector from Pinecone. Criteria arguments are
+            required to find the index storing the record, and they are returned back because
+            index stores no criteria information.
+        Args:
+            identity_id (str or int): ID of the vector to fetch.
+            model_name (str): Name of the model.
+            detector_backend (str): Name of the detector backend.
+            aligned (bool): Whether the faces are aligned.
+            l2_normalized (bool): Whether the embeddings are L2 normalized.
+        Returns:
+            Optional[Dict[str, Any]]: Embedding record, or None if no record found for given id.
+        """
+        index_name = self.__generate_index_name(
+            model_name, detector_backend, aligned, l2_normalized
+        )
+
+        if not self.client.has_index(index_name):
+            return None
+
+        index = self.client.Index(index_name)
+        fetched = index.fetch(ids=[str(identity_id)])
+        vector = fetched.get("vectors", {}).get(str(identity_id))
+
+        if not vector:
+            return None
+
+        return {
+            "id": str(identity_id),
+            "img_name": (vector.get("metadata") or {}).get("img_name"),
+            "model_name": model_name,
+            "detector_backend": detector_backend,
+            "aligned": aligned,
+            "l2_normalized": l2_normalized,
+            "embedding": vector.get("values"),
+        }
+
     def fetch_all_embeddings(
         self,
         model_name: str,
@@ -208,8 +254,9 @@ class PineconeClient(Database):
 
         # Fetch all IDs
         ids: List[str] = []
-        for _id in index.list():
-            ids.extend(_id)
+        for page in index.list():
+            page_ids = (item.id for item in page.vectors) if hasattr(page, "vectors") else page
+            ids.extend(page_ids)
 
         for i in range(0, len(ids), batch_size):
             batch_ids = ids[i : i + batch_size]
@@ -249,4 +296,11 @@ class PineconeClient(Database):
             "Aligned" if aligned else "Unaligned",
             "Norm" if l2_normalized else "Raw",
         ]
-        return "-".join(index_name_attributes).lower()
+        name = "-".join(index_name_attributes).lower()
+        # Keep existing valid names reachable. Pinecone rejects underscores and names
+        # longer than 45 characters; a digest keeps shortened criteria distinct.
+        if len(name) <= 45 and re.fullmatch(r"[a-z0-9-]+", name):
+            return name
+        prefix = re.sub(r"[^a-z0-9-]", "-", name)[:32].rstrip("-")
+        suffix = hashlib.sha256(name.encode()).hexdigest()[:12]
+        return f"{prefix}-{suffix}"

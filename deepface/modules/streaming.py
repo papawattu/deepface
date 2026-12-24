@@ -1,5 +1,6 @@
 # built-in dependencies
 import os
+from importlib import metadata
 import time
 from typing import List, Tuple, Optional, cast, Dict, Any
 import traceback
@@ -7,7 +8,6 @@ import traceback
 # 3rd party dependencies
 import numpy as np
 from numpy.typing import NDArray
-import pandas as pd
 import cv2
 
 # project dependencies
@@ -51,7 +51,7 @@ def analysis(
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8n', 'yolov8m', 'yolov8l', 'yolov11n',
             'yolov11s', 'yolov11m', 'yolov11l', 'yolov12n', 'yolov12s', 'yolov12m', 'yolov12l'
-            'centerface' or 'skip' (default is opencv).
+            'centerface', 'scrfd' or 'skip' (default is opencv).
 
         distance_metric (string): Metric for measuring similarity. Options: 'cosine',
             'euclidean', 'euclidean_l2', 'angular' (default is cosine).
@@ -69,9 +69,13 @@ def analysis(
 
         output_path (str): Path to save the output video. (default is None
             If None, no video is saved).
+
+        debug (bool): set this to True to save frame outcomes (default is False).
     Returns:
         None
     """
+    __validate_opencv_gui()
+
     # initialize models
     build_demography_models(enable_face_analysis=enable_face_analysis)
     build_facial_recognition_model(model_name=model_name)
@@ -96,7 +100,7 @@ def analysis(
 
     # Ensure the output directory exists if output_path is provided
     if output_path:
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     # Initialize video writer if output_path is provided
     video_writer = (
         cv2.VideoWriter(
@@ -108,6 +112,11 @@ def analysis(
         if output_path
         else None
     )
+
+    if video_writer is not None and not video_writer.isOpened():
+        video_writer.release()
+        cap.release()
+        raise ValueError(f"Cannot open video output: {output_path}")
 
     freezed_img = None
     freeze = False
@@ -149,7 +158,7 @@ def analysis(
             if freeze:
                 frame += 1
 
-                # restore raw image to get rid of countdown informtion
+                # restore raw image to get rid of countdown information
                 img = raw_img.copy()
 
                 # add analyze results into img
@@ -204,7 +213,7 @@ def analysis(
             tic = time.time()
             logger.info("Freeze released")
 
-        # count how many seconds required to relased freezed image in the left up area
+        # count how many seconds required to released freezed image in the left up area
         freezed_img = countdown_to_release(img=freezed_img, tic=tic, time_threshold=time_threshold)
         display_img = img if freezed_img is None else freezed_img
 
@@ -229,8 +238,8 @@ def build_facial_recognition_model(model_name: str) -> None:
     Args:
         model_name (str): Model for face recognition. Options: VGG-Face, Facenet, Facenet512,
             OpenFace, DeepFace, DeepID, Dlib, ArcFace, SFace and GhostFaceNet (default is VGG-Face).
-    Returns
-        input_shape (tuple): input shape of given facial recognitio n model.
+    Returns:
+        None
     """
     _ = DeepFace.build_model(task="facial_recognition", model_name=model_name)
     logger.info(f"{model_name} is built")
@@ -253,48 +262,53 @@ def search_identity(
             OpenFace, DeepFace, DeepID, Dlib, ArcFace, SFace and GhostFaceNet (default is VGG-Face).
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8', 'yolov11n', 'yolov11s', 'yolov11m',
-            'centerface' or 'skip' (default is opencv).
+            'centerface', 'scrfd' or 'skip' (default is opencv).
         distance_metric (string): Metric for measuring similarity. Options: 'cosine',
             'euclidean', 'euclidean_l2', 'angular', (default is cosine).
     Returns:
         result (tuple): result consisting of following objects
             identified image path (str)
             identified image itself (np.ndarray)
+            confidence (float)
     """
     target_path = None
     target_img = None
     confidence = 0
     try:
-        dfs = DeepFace.find(
-            img_path=detected_face,
-            db_path=db_path,
-            model_name=model_name,
-            detector_backend=detector_backend,
-            distance_metric=distance_metric,
-            enforce_detection=False,
-            silent=True,
+        results = cast(
+            List[List[Dict[str, Any]]],
+            DeepFace.find(
+                img_path=detected_face,
+                db_path=db_path,
+                model_name=model_name,
+                detector_backend=detector_backend,
+                distance_metric=distance_metric,
+                enforce_detection=False,
+                silent=True,
+                return_type="dict",
+            ),
         )
-        dfs = cast(List[pd.DataFrame], dfs)
     except ValueError as err:
         if f"No item found in {db_path}" in str(err):
             logger.warn(
                 f"No item is found in {db_path}."
                 "So, no facial recognition analysis will be performed."
             )
-            dfs = []
+            results = []
         else:
             raise err
-    if len(dfs) == 0:
+    if len(results) == 0:
         # you may consider to return unknown person's image here
         return target_path, target_img, confidence
 
     # detected face is coming from parent, safe to access 1st index
-    df: pd.DataFrame = dfs[0]
+    candidates = results[0]
 
-    if df.shape[0] == 0:
+    if len(candidates) == 0:
         return target_path, target_img, confidence
 
-    candidate = df.iloc[0]
+    # candidates are sorted by distance, so 1st one is the closest
+    candidate = candidates[0]
     target_path = candidate["identity"]
     confidence = candidate["confidence"]
     logger.info(f"Hello, {target_path} (confidence: {confidence}%)")
@@ -328,6 +342,27 @@ def search_identity(
         target_path.split("/")[-1],
         target_img,
         confidence,
+    )
+
+
+def __validate_opencv_gui() -> None:
+    """
+    Streaming shows frames in a window, which requires the gui features of opencv.
+        deepface depends on opencv-contrib-python-headless, which does not have them.
+        opencv-contrib-python is recommended, because opencv-python overwrites the cv2 module
+        and it does not have cascade classifier since opencv 5.
+    """
+    for package in ["opencv-python", "opencv-contrib-python"]:
+        try:
+            metadata.distribution(package)
+            return
+        except metadata.PackageNotFoundError:
+            continue
+
+    raise ImportError(
+        "Streaming requires opencv-contrib-python because it shows frames in a window, "
+        "but deepface depends on opencv-contrib-python-headless, which cannot. "
+        "Please install it using 'pip install opencv-contrib-python'."
     )
 
 
@@ -389,8 +424,8 @@ def countdown_to_freeze(
     Args:
         img (np.ndarray): image itself
         faces_coordinates (list): list of face coordinates as tuple with x, y, w and h
-        frame_threshold (int): how many sequantial frames required with face(s) to freeze
-        num_frames_with_faces (int): how many sequantial frames do we have with face(s)
+        frame_threshold (int): how many sequential frames required with face(s) to freeze
+        num_frames_with_faces (int): how many sequential frames do we have with face(s)
     Returns:
         img (np.ndarray): image with counter values
     """
@@ -449,10 +484,12 @@ def grab_facial_areas(
         img (np.ndarray): image itself
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8', 'yolov11n', 'yolov11s', 'yolov11m',
-            'centerface' or 'skip' (default is opencv).
+            'centerface', 'scrfd' or 'skip' (default is opencv).
         threshold (int): threshold for facial area, discard smaller ones
-    Returns
+        anti_spoofing (boolean): Flag to enable anti spoofing (default is False).
+    Returns:
         result (list): list of tuple with x, y, w and h coordinates
+            also is_real and antispoof_score keys
     """
     try:
         face_objs: List[Dict[str, Any]] = cast(
@@ -521,7 +558,7 @@ def perform_facial_recognition(
             in the database will be considered in the decision-making process.
         detector_backend (string): face detector backend. Options: 'opencv', 'retinaface',
             'mtcnn', 'ssd', 'dlib', 'mediapipe', 'yolov8', 'yolov11n', 'yolov11s',
-            'yolov11m', 'centerface' or 'skip' (default is opencv).
+            'yolov11m', 'centerface', 'scrfd' or 'skip' (default is opencv).
         distance_metric (string): Metric for measuring similarity. Options: 'cosine',
             'euclidean', 'euclidean_l2', 'angular' (default is cosine).
         model_name (str): Model for face recognition. Options: VGG-Face, Facenet, Facenet512,
@@ -880,8 +917,7 @@ def overlay_emotion(
     Returns:
         img (np.ndarray): image with overlay emotion analsis results
     """
-    emotion_df = pd.DataFrame(emotion_probas.items(), columns=["emotion", "score"])
-    emotion_df = emotion_df.sort_values(by=["score"], ascending=False).reset_index(drop=True)
+    emotions = sorted(emotion_probas.items(), key=lambda item: item[1], reverse=True)
 
     # background of mood box
 
@@ -911,10 +947,9 @@ def overlay_emotion(
         )
         cv2.addWeighted(overlay, opacity, img, 1 - opacity, 0, img)
 
-    for index, instance in emotion_df.iterrows():
-        current_emotion = instance["emotion"]
+    for index, (current_emotion, score) in enumerate(emotions):
         emotion_label = f"{current_emotion} "
-        emotion_score = instance["score"] / 100
+        emotion_score = score / 100
 
         filled_bar_x = 35  # this is the size if an emotion is 100%
         bar_x = int(filled_bar_x * emotion_score)
